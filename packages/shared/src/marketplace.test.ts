@@ -1,0 +1,108 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import {
+  BANNED_GOODS_PLACEHOLDER,
+  MARKETPLACE_LIMITS,
+  bannedGoods,
+  cleanSpecs,
+  isMarketplaceCategory,
+  listingConditions,
+  listingTypes,
+  marketplaceCategories,
+  marketplaceErrorCode,
+  marketplaceErrorCodes,
+  specsOk,
+  variantOptionKeys,
+  variantOptionsOk,
+} from './marketplace';
+import { UPLOAD_SPECS } from './uploads';
+
+const sql = readFileSync(new URL('../../../supabase/migrations/20261203020000_marketplace_listings.sql', import.meta.url), 'utf8');
+const quoted = (block: string) => [...block.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+
+describe('marketplace matches the migration', () => {
+  it('categories, types and conditions', () => {
+    expect(quoted(sql.match(/listings_category_check check \(category in \(([^)]*)\)\)/)![1])).toEqual([...marketplaceCategories]);
+    expect(quoted(sql.match(/listing_type text not null default 'sell' check \(listing_type in \(([^)]*)\)\)/)![1])).toEqual([...listingTypes]);
+    expect(quoted(sql.match(/condition text not null default 'new' check \(condition in \(([^)]*)\)\)/)![1])).toEqual([...listingConditions]);
+  });
+  it('limits', () => {
+    const L = MARKETPLACE_LIMITS;
+    expect(sql).toContain(`listing_seller_count(new.provider_id, new.guide_id) >= ${L.itemsPerSeller}`);
+    expect(sql).toContain(`where v.listing_id = new.listing_id) >= ${L.variantsPerItem}`);
+    expect(sql).toContain(`jsonb_array_length(p_specs) > ${L.specsMax}`);
+    expect(sql).toContain(`char_length(btrim(e.item ->> 'key')) not between 1 and ${L.specKeyMax}`);
+    expect(sql).toContain(`char_length(btrim(e.item ->> 'value')) not between 1 and ${L.specValueMax}`);
+    expect(sql).toContain(`condition_note text check (char_length(condition_note) <= ${L.conditionNoteMax})`);
+    expect(sql).toContain(`brand text check (char_length(brand) <= ${L.brandMax})`);
+    expect(sql).toContain(`deposit_note text check (char_length(deposit_note) <= ${L.depositNoteMax})`);
+    expect(sql).toContain(`delivery_note text check (char_length(delivery_note) <= ${L.deliveryNoteMax})`);
+    expect(sql).toContain(`char_length(btrim(title)) between ${L.titleMin} and ${L.titleMax}`);
+    expect(sql).toContain(`char_length(description) <= ${L.descriptionMax}`);
+    expect(sql).toContain(`char_length(btrim(label)) between 1 and ${L.variantLabelMax}`);
+    expect(sql).toContain(`char_length(btrim(e.value #>> '{}')) not between 1 and ${L.variantOptionMax}`);
+    expect(sql).toContain(`char_length(v_note) > ${L.reviewNoteMax}`);
+    expect(L.photosPerItem).toBe(UPLOAD_SPECS.product.maxCount);
+    expect(quoted(sql.match(/when e\.key not in \(([^)]*)\)/)![1])).toEqual([...variantOptionKeys]);
+  });
+  it('every error code the screens know is raised', () => {
+    for (const code of marketplaceErrorCodes) expect(sql, code).toContain(`'marketplace:${code}'`);
+  });
+  it('one seller, admin-only fields, F1 policies replaced', () => {
+    expect(sql).toContain('check (num_nonnulls(provider_id, guide_id) = 1)');
+    expect(sql).toContain('drop policy "Anyone reads published listings of approved providers" on public.listings;');
+    expect(sql).toContain('drop policy "Owners manage own listings" on public.listings;');
+    expect(sql).toContain("using (status = 'approved' and is_published and (select private.listing_seller_public(provider_id, guide_id)));");
+    expect(sql).toContain('new.review_note := old.review_note;');
+    expect(sql).toContain('new.is_sample := old.is_sample;');
+  });
+  it('the migration stays under 60 KB', () => {
+    expect(Buffer.byteLength(sql, 'utf8')).toBeLessThan(60 * 1024);
+  });
+});
+
+describe('checks', () => {
+  it('categories', () => {
+    expect(isMarketplaceCategory('curios')).toBe(true);
+    expect(isMarketplaceCategory('curio_shop')).toBe(false);
+    expect(isMarketplaceCategory(3)).toBe(false);
+  });
+  it('specs', () => {
+    expect(specsOk([])).toBe(true);
+    expect(specsOk([{ key: 'Weight', value: '1.2 kg' }])).toBe(true);
+    expect(specsOk([{ key: 'Weight' }])).toBe(false);
+    expect(specsOk([{ key: 'Weight', value: '1 kg', extra: 'x' }])).toBe(false);
+    expect(specsOk([{ key: ' ', value: 'x' }])).toBe(false);
+    expect(specsOk([{ key: 'k'.repeat(41), value: 'x' }])).toBe(false);
+    expect(specsOk([{ key: 'k', value: 'v'.repeat(121) }])).toBe(false);
+    expect(specsOk(Array.from({ length: 21 }, (_, i) => ({ key: `k${i}`, value: 'v' })))).toBe(false);
+    expect(specsOk({})).toBe(false);
+  });
+  it('cleanSpecs trims, drops empty rows and refuses half rows', () => {
+    expect(cleanSpecs([{ key: ' Weight ', value: ' 1 kg ' }, { key: '', value: '' }])).toEqual([{ key: 'Weight', value: '1 kg' }]);
+    expect(cleanSpecs([{ key: 'Weight', value: '' }])).toBeNull();
+    expect(cleanSpecs(Array.from({ length: 21 }, (_, i) => ({ key: `k${i}`, value: 'v' })))).toBeNull();
+  });
+  it('variant options', () => {
+    expect(variantOptionsOk({})).toBe(true);
+    expect(variantOptionsOk({ size: 'M', colour: 'Red' })).toBe(true);
+    expect(variantOptionsOk({ weight: '1 kg' })).toBe(false);
+    expect(variantOptionsOk({ size: 3 })).toBe(false);
+    expect(variantOptionsOk({ size: '' })).toBe(false);
+    expect(variantOptionsOk([])).toBe(false);
+  });
+  it('error codes', () => {
+    expect(marketplaceErrorCode('ERROR: marketplace:too_many_variants')).toBe('too_many_variants');
+    expect(marketplaceErrorCode('ERROR: marketplace:too_many')).toBe('too_many');
+    expect(marketplaceErrorCode(null)).toBe('generic');
+  });
+  it('banned goods: placeholder until legal approves, English and Kiswahili', () => {
+    expect(BANNED_GOODS_PLACEHOLDER).toBe(true);
+    expect(new Set(bannedGoods.map((b) => b.id)).size).toBe(bannedGoods.length);
+    for (const b of bannedGoods) {
+      expect(b.en.length).toBeGreaterThan(0);
+      expect(b.sw.length).toBeGreaterThan(0);
+      expect(b.en).not.toMatch(/[A-Z]{3,}/);
+    }
+  });
+});
