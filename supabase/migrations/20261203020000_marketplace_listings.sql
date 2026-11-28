@@ -1,84 +1,68 @@
 -- STATUS: NOT APPLIED anywhere. Walter pastes live SQL himself; run it on a test project first, then
 -- supabase/checks/marketplace_listings_tests.sql, then the security advisors.
 --
--- Slice S12: marketplace data, backend only (design docs/team/design-2026-11-24.md, section 9.1;
--- brief docs/team/wave2-briefs.md, S12). The category list and limits are mirrored in
--- packages/shared/src/marketplace.ts; marketplace.test.ts compares them with this file.
+-- Slice S12: marketplace data, backend only (design docs/team/design-2026-11-24.md 9.1; brief
+-- docs/team/wave2-briefs.md S12; QA and security review fixes 2026-11-28). Categories and limits are
+-- mirrored in packages/shared/src/marketplace.ts; marketplace.test.ts compares them with this file.
 --
--- Needs (in this order, all before this file):
---   20261016000100_guide_packages.sql            public.package_status, public.guard_guide_package (copied here)
+-- Needs (all before this file):
+--   20261016000100_guide_packages.sql            public.package_status, guard_guide_package (copied here)
 --   20261016001800_onboarded_gate_followup.sql   the leads insert policy re-created below
---   20261025000100_neutral_names_and_shop_identity.sql   the Kwetuly Shop identity (site_settings 'shop_provider')
+--   20261025000100_neutral_names_and_shop_identity.sql   Kwetuly Shop identity (site_settings 'shop_provider')
 --   20261030000100_order_alerts_to_owner.sql     leads_one_target
 --   20261031214101_feature_switches.sql          private.feature_on
---   20261126000000_feature_switch_admin.sql      rows feature.marketplace and feature.marketplace_rentals
---                                                (a missing row means off: every seller write is refused)
+--   20261126000000_feature_switch_admin.sql      feature.marketplace, feature.marketplace_rentals (missing = off)
 --   20261126000100_media_uploads.sql             public.media and its functions (several re-created below)
 --
--- What it does:
---   1. public.listings becomes the marketplace item table: a business (provider_id) or a guide (guide_id)
---      sells, exactly one of them. New columns: listing_type, condition, condition_note, brand, specs,
---      stock (null = ask the seller), TZS/USD prices, per-day prices and deposit_note for rentals (text
---      only: Kwetuly holds no deposit), pickup, delivery, delivery_note, status/review_note/reviewed_at
---      (admin-only), is_sample (copied from the seller, never set by a seller), sort_order.
---      Existing rows: categories mapped to the new list; sample and Kwetuly-run items stay shown
---      (approved); other published items wait for review (pending), the rest are drafts.
---   2. private.guard_listing (copy of guard_guide_package): sellers cannot approve, review or label their
---      own items; editing a key field of an approved or rejected item sends it back to pending. Seller
---      must be approved and onboarded, at most 100 items per seller, the Kwetuly Shop is refused for
---      non-admins, the switches marketplace and marketplace_rentals are checked. Legacy `photos` is
---      frozen for sellers (product photos are media rows).
---   3. Policies replace security finding F1: everyone reads approved, published items of approved
---      sellers; sellers read and write their own; admins all.
---   4. public.listing_variants (at most 30 per item), same rules.
---   5. Product photos (media, subject listing, field product, at most 10): media functions extended for
---      guide sellers; approval publishes the photos (see "Approval" below).
---   6. Enquiries: private.lead_target_ok(guide, provider, listing) checks the item belongs to that seller
---      and is shown; leads.listing_snapshot records title and prices at that moment.
+-- Before applying on live, Walter runs this read-only count (no names) to see what step 2 will do:
+--   select l.category, l.is_published, pr.is_sample, pr.business_type = 'merch' as shop,
+--          coalesce(pf.role = 'admin', false) as owner_is_admin, count(*)
+--   from public.listings l join public.providers pr on pr.id = l.provider_id
+--   left join public.profiles pf on pf.id = pr.owner_id
+--   group by 1, 2, 3, 4, 5 order by 1, 2, 3, 4, 5;
+-- Step 2: curio_shop -> curios, gem_shop -> jewellery, gear_rental -> outdoor_gear (rent); every other old
+-- category (rental, lodge, transfer, village_visit...) -> other, as a draft. Only sample items and the
+-- Kwetuly Shop stay shown (approved); other published items in a known category wait for review.
+--
+-- What it does (details at each section): items sold by a business or a guide, with review, variants,
+-- product photos and item enquiries. review_note and reviewed_by are not readable by clients (column
+-- grants); sellers and admins use public.listing_review(id). Editing a key field of an APPROVED item sends
+-- it back to pending; a rejected item stays rejected until the seller sets status 'pending'.
 --
 -- Approval (admin, two-step session):
---   a. rows := public.admin_review_listing(id, 'approved', note) -> the item's pending product photos.
---   b. For each row the admin's server code downloads path and thumb_path from `media-pending` and
---      uploads them under the SAME names to `media` with cacheControl '3600' and the same content type
---      (storage policy "Media: admins publish approved product photos" allows exactly these names).
---   c. public.admin_publish_product_media(media_id) checks both stored objects (type, size, cache header),
---      sets the photo 'checked' (public from then on) and returns the `media-pending` names to delete.
---   Reject: public.admin_review_listing(id, 'rejected', note); the note is required.
---   A photo added to an approved item waits as 'pending' (not public) until the admin approves the item
---   again; the item itself stays shown.
+--   q. public.admin_listing_queue(): pending items and approved items with pending photos, oldest first,
+--      with seen_updated_at to pass back.
+--   a. public.admin_review_listing(id, 'approved', note, seen_updated_at, media_ids) refuses
+--      'marketplace:changed' when the item or a variant changed after seen_updated_at, marks only
+--      media_ids (pending photos of this item) as approved and returns them. Other photos stay pending.
+--   b. For each row the admin's server code downloads path and thumb_path from `media-pending` and uploads
+--      them under the SAME names to `media` with cacheControl '3600' and the same content type (storage
+--      policy "Media: admins publish approved product photos" allows exactly the approved names).
+--   c. public.admin_publish_product_media(media_id): both copies in `media` checked (type, size, cache,
+--      same size and eTag as the pending copy), photo becomes 'checked' (public); returns the
+--      `media-pending` names to delete. A `media` copy whose step c never ran is swept after 24 hours.
+--   Reject: admin_review_listing(id, 'rejected', note, seen_updated_at); the note is required. It returns
+--   the item's checked (public) photos so the admin can choose to take them down (admin_check_media).
+--   A photo added to an approved item waits as 'pending' (not public); the item stays shown.
 --
--- Undo (only before real sellers use it; dropping columns deletes their values):
---   drop policy "Media: admins publish approved product photos" on storage.objects;
---   re-create from 20261126000100_media_uploads.sql: private.media_subject_owner, private.media_subject_public,
---     private.media_path_deletable, public.svc_media_sweep_list, public.remove_my_media,
---     public.admin_check_media, public.svc_claim_media;
---   drop trigger media_guard_product on public.media; drop function private.guard_media_product();
---   drop function public.admin_publish_product_media(uuid), public.admin_review_listing(uuid, text, text),
---     private.media_publish_slot(text), private.media_published_problem(uuid), private.media_row_bucket(public.media_field, public.media_state);
---   drop policy "Anyone can send an enquiry to an approved guide or business" on public.leads and re-create
---     it from 20261016001800 (two-argument lead_target_ok);
---   drop trigger leads_listing_snapshot on public.leads; drop function private.snapshot_lead_listing(),
---     private.listing_snapshot(uuid), private.lead_target_ok(uuid, uuid, uuid);
---   alter table public.leads drop column listing_snapshot;
---   drop table public.listing_variants; drop function private.guard_listing_variant(), private.listing_variant_options_ok(jsonb);
---   drop policy on public.listings: "Anyone reads shown items of approved sellers", "Sellers read their items",
---     "Admins read all items", "Sellers add items", "Sellers and admins change items", "Sellers and admins delete items";
---     re-create the two F1 policies from 20261012000000_initial_schema.sql;
---   drop trigger listings_guard on public.listings; drop trigger providers_listing_sample on public.providers;
---   drop trigger guides_listing_sample on public.guides; drop function private.guard_listing(),
---     private.listing_sample_follow(), private.listing_seller(uuid, uuid), private.listing_is_mine(uuid, uuid),
---     private.listing_owned_by_me(uuid), private.listing_seller_public(uuid, uuid), private.listing_public(uuid),
---     private.listing_seller_count(uuid, uuid), private.listing_specs_ok(jsonb);
---   alter table public.listings drop constraint listings_one_seller, listings_category_check,
---     listings_rent_fields, listings_title_length, listings_description_length, listings_price_note_length;
---   drop the new columns and indexes; delete rows with guide_id first, then
---   alter table public.listings alter column provider_id set not null, alter column pillar set not null,
---     alter column region set not null (fill nulls first). Categories mapped in step 2 are not restored.
+-- For S13 (search; pg_trgm is not enabled and this file does not enable it): listings_search_idx is
+--   to_tsvector('simple'::regconfig, title || ' ' || coalesce(brand, '')); queries must use exactly that
+--   expression with @@ websearch_to_tsquery('simple', $1). Name columns in selects (review_note is not granted).
+--
+-- Undo (only before real sellers use it; dropping columns deletes their values): drop the storage policy
+--   "Media: admins publish approved product photos"; re-create from 20261126000100 the media functions
+--   re-created in section 7 (media_subject_owner, media_subject_public, media_path_deletable,
+--   svc_media_sweep_list, remove_my_media, reorder_media, admin_check_media, svc_claim_media); drop every
+--   other function, trigger, policy and index this file creates; drop media.publish_ok_at,
+--   leads.listing_snapshot and table listing_variants; re-create the leads insert policy from
+--   20261016001800 and the two F1 listings policies from 20261012000000; grant select on public.listings
+--   to anon, authenticated; drop the section 2 constraints and columns (delete rows with guide_id first)
+--   and set provider_id, pillar, region not null again (fill nulls first). Old categories are not restored.
 
 -- ---------------------------------------------------------------------------
--- 1. Pure checks (mirrored in packages/shared/src/marketplace.ts)
+-- 1. Pure checks (mirrored in packages/shared/src/marketplace.ts). Lengths count the stored text;
+-- a value of only spaces is refused.
 -- ---------------------------------------------------------------------------
--- Specifications: an array of at most 20 {key, value}; key 1-40 and value 1-120 characters.
 create or replace function private.listing_specs_ok(p_specs jsonb)
 returns boolean
 language sql
@@ -95,13 +79,12 @@ as $$
         when jsonb_typeof(e.item) <> 'object' then true
         when (select array_agg(k order by k) from jsonb_object_keys(e.item) k) is distinct from array['key', 'value'] then true
         when jsonb_typeof(e.item -> 'key') <> 'string' or jsonb_typeof(e.item -> 'value') <> 'string' then true
-        else char_length(btrim(e.item ->> 'key')) not between 1 and 40
-          or char_length(btrim(e.item ->> 'value')) not between 1 and 120
+        else char_length(e.item ->> 'key') > 40 or btrim(e.item ->> 'key') = ''
+          or char_length(e.item ->> 'value') > 120 or btrim(e.item ->> 'value') = ''
       end)
   end;
 $$;
 
--- Variant options: an object with only size and colour, each 1-40 characters.
 create or replace function private.listing_variant_options_ok(p_options jsonb)
 returns boolean
 language sql
@@ -116,13 +99,45 @@ as $$
       where case
         when e.key not in ('size', 'colour') then true
         when jsonb_typeof(e.value) <> 'string' then true
-        else char_length(btrim(e.value #>> '{}')) not between 1 and 40
+        else char_length(e.value #>> '{}') > 40 or btrim(e.value #>> '{}') = ''
       end)
   end;
 $$;
 
+-- Step 2's mapping, as functions so the test checks them directly.
+create or replace function private.listing_legacy_category(p_old text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select case
+    when p_old = 'curio_shop' then 'curios'
+    when p_old = 'gem_shop' then 'jewellery'
+    when p_old = 'gear_rental' then 'outdoor_gear'
+    when p_old in ('outdoor_gear', 'camping', 'clothing', 'curios', 'art', 'jewellery', 'books_maps') then p_old
+    else 'other'
+  end;
+$$;
+
+create or replace function private.listing_legacy_status(p_old text, p_published boolean, p_sample boolean, p_shop boolean)
+returns public.package_status
+language sql
+immutable
+set search_path = ''
+as $$
+  select (case
+    when not coalesce(p_published, false) then 'draft'
+    when coalesce(p_sample, false) or coalesce(p_shop, false) then 'approved'
+    when private.listing_legacy_category(p_old) <> 'other' then 'pending'
+    else 'draft'
+  end)::public.package_status;
+$$;
+
 revoke execute on function private.listing_specs_ok(jsonb) from public;
 revoke execute on function private.listing_variant_options_ok(jsonb) from public;
+revoke execute on function private.listing_legacy_category(text) from public, anon, authenticated;
+revoke execute on function private.listing_legacy_status(text, boolean, boolean, boolean) from public, anon, authenticated;
 -- Check constraints run as the caller.
 grant execute on function private.listing_specs_ok(jsonb) to anon, authenticated, service_role;
 grant execute on function private.listing_variant_options_ok(jsonb) to anon, authenticated, service_role;
@@ -152,6 +167,7 @@ alter table public.listings
   add column status public.package_status not null default 'draft',
   add column review_note text check (char_length(review_note) <= 500),
   add column reviewed_at timestamptz,
+  add column reviewed_by uuid references public.profiles (id) on delete set null,
   add column is_sample boolean not null default false,
   add column sort_order int not null default 100 check (sort_order between 0 and 1000);
 
@@ -159,28 +175,26 @@ comment on column public.listings.stock is 'null = ask the seller';
 comment on column public.listings.deposit_note is 'Text only. Kwetuly holds no deposit.';
 comment on column public.listings.photos is 'Legacy (sample items). Product photos are public.media rows (subject listing, field product).';
 
--- Existing rows (as postgres; the guard below does not exist yet). Old categories were business types.
+-- As postgres; the guard below does not exist yet. Old categories were business types.
 update public.listings l
-set category = case
-      when l.category = 'curio_shop' then 'curios'
-      when l.category = 'gem_shop' then 'jewellery'
-      when l.category in ('gear_rental', 'rental') then 'outdoor_gear'
-      when l.category in ('outdoor_gear', 'camping', 'clothing', 'curios', 'art', 'jewellery', 'books_maps', 'other') then l.category
-      else 'other'
-    end,
-    listing_type = case when l.category in ('gear_rental', 'rental') then 'rent' else 'sell' end,
-    condition = case when l.category in ('gear_rental', 'rental') then 'used' else 'new' end,
-    is_sample = pr.is_sample,
-    status = (case
-      when pr.is_sample or coalesce(pf.role = 'admin', false) then
-        case when l.is_published then 'approved' else 'draft' end
-      when l.is_published then 'pending'
-      else 'draft'
-    end)::public.package_status,
-    reviewed_at = case when l.is_published and (pr.is_sample or coalesce(pf.role = 'admin', false)) then now() end
-from public.providers pr
-left join public.profiles pf on pf.id = pr.owner_id
-where pr.id = l.provider_id;
+set category = private.listing_legacy_category(l.category),
+    listing_type = case when l.category = 'gear_rental' then 'rent' else 'sell' end,
+    condition = case when l.category = 'gear_rental' then 'used' else 'new' end,
+    is_sample = s.is_sample,
+    status = private.listing_legacy_status(l.category, l.is_published, s.is_sample, s.is_shop),
+    reviewed_at = case when private.listing_legacy_status(l.category, l.is_published, s.is_sample, s.is_shop) = 'approved' then now() end
+from (
+  select p.id,
+         p.is_sample,
+         p.business_type = 'merch'
+           or exists (select 1 from public.site_settings st
+                      where st.key = 'shop_provider'
+                        and case when st.value ->> 'provider_id'
+                                      ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                                 then (st.value ->> 'provider_id')::uuid end = p.id) as is_shop
+  from public.providers p
+) s
+where s.id = l.provider_id;
 
 alter table public.listings
   add constraint listings_one_seller check (num_nonnulls(provider_id, guide_id) = 1),
@@ -189,7 +203,7 @@ alter table public.listings
     listing_type = 'rent' or (price_per_day_tzs is null and price_per_day_usd is null and deposit_note is null));
 -- Lengths for new writes; old rows are not checked (NOT VALID).
 alter table public.listings
-  add constraint listings_title_length check (char_length(btrim(title)) between 3 and 120) not valid,
+  add constraint listings_title_length check (char_length(title) <= 120 and char_length(btrim(title)) >= 3) not valid,
   add constraint listings_description_length check (char_length(description) <= 4000) not valid,
   add constraint listings_price_note_length check (char_length(price_note) <= 300) not valid;
 
@@ -199,10 +213,17 @@ create index listings_review_idx on public.listings (status, updated_at) where s
 create index listings_search_idx on public.listings
   using gin (to_tsvector('simple'::regconfig, title || ' ' || coalesce(brand, '')));
 
+-- Admin-only review columns are not readable by clients (security review L1).
+revoke select on public.listings from anon, authenticated;
+grant select (id, provider_id, guide_id, pillar, category, title, description, region, price_from_usd, price_note,
+              photos, is_published, created_at, updated_at, listing_type, condition, condition_note, brand, specs,
+              stock, price_tzs, price_usd, price_per_day_tzs, price_per_day_usd, deposit_note, pickup, delivery,
+              delivery_note, status, reviewed_at, is_sample, sort_order)
+  on public.listings to anon, authenticated;
+
 -- ---------------------------------------------------------------------------
 -- 3. Seller helpers (security definer, narrow answers)
 -- ---------------------------------------------------------------------------
--- The seller of an item: owner, approved, sample, and whether it is the Kwetuly Shop.
 create or replace function private.listing_seller(p_provider uuid, p_guide uuid)
 returns table (owner_id uuid, approved boolean, is_sample boolean, is_shop boolean)
 language sql
@@ -223,6 +244,20 @@ as $$
   select g.owner_id, g.verification_status = 'approved', g.is_sample, false
   from public.guides g
   where p_provider is null and p_guide is not null and g.id = p_guide;
+$$;
+
+-- The seller of an item, plus the item's type and status (for the variant guard).
+create or replace function private.listing_item_seller(p_listing uuid)
+returns table (owner_id uuid, approved boolean, is_shop boolean, listing_type text, status public.package_status)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select s.owner_id, s.approved, s.is_shop, l.listing_type, l.status
+  from public.listings l
+  cross join lateral private.listing_seller(l.provider_id, l.guide_id) s
+  where l.id = p_listing;
 $$;
 
 create or replace function private.listing_is_mine(p_provider uuid, p_guide uuid)
@@ -252,6 +287,7 @@ as $$
       and coalesce(p.owner_id, g.owner_id) = (select auth.uid()));
 $$;
 
+-- A seller shown in the market: approved business marked available, or approved guide with a public profile.
 create or replace function private.listing_seller_public(p_provider uuid, p_guide uuid)
 returns boolean
 language sql
@@ -261,12 +297,11 @@ set search_path = ''
 as $$
   select coalesce(
     case when p_provider is not null
-         then (select p.verification_status = 'approved' from public.providers p where p.id = p_provider)
-         else (select g.verification_status = 'approved' from public.guides g where g.id = p_guide)
+         then (select p.verification_status = 'approved' and p.is_available from public.providers p where p.id = p_provider)
+         else (select g.verification_status = 'approved' and g.visibility = 'public' from public.guides g where g.id = p_guide)
     end, false);
 $$;
 
--- Shown to everyone: approved, published, approved seller.
 create or replace function private.listing_public(p_listing uuid)
 returns boolean
 language sql
@@ -274,12 +309,8 @@ stable
 security definer
 set search_path = ''
 as $$
-  select exists (
-    select 1 from public.listings l
-    left join public.providers p on p.id = l.provider_id
-    left join public.guides g on g.id = l.guide_id
-    where l.id = p_listing and l.status = 'approved' and l.is_published
-      and coalesce(p.verification_status, g.verification_status) = 'approved');
+  select coalesce((select l.status = 'approved' and l.is_published and private.listing_seller_public(l.provider_id, l.guide_id)
+                   from public.listings l where l.id = p_listing), false);
 $$;
 
 create or replace function private.listing_seller_count(p_provider uuid, p_guide uuid)
@@ -295,12 +326,14 @@ as $$
 $$;
 
 revoke execute on function private.listing_seller(uuid, uuid) from public, anon;
+revoke execute on function private.listing_item_seller(uuid) from public, anon;
 revoke execute on function private.listing_is_mine(uuid, uuid) from public;
 revoke execute on function private.listing_owned_by_me(uuid) from public;
 revoke execute on function private.listing_seller_public(uuid, uuid) from public;
 revoke execute on function private.listing_public(uuid) from public;
 revoke execute on function private.listing_seller_count(uuid, uuid) from public, anon;
 grant execute on function private.listing_seller(uuid, uuid) to authenticated, service_role;
+grant execute on function private.listing_item_seller(uuid) to authenticated;
 grant execute on function private.listing_is_mine(uuid, uuid) to anon, authenticated;
 grant execute on function private.listing_owned_by_me(uuid) to anon, authenticated;
 grant execute on function private.listing_seller_public(uuid, uuid) to anon, authenticated;
@@ -308,9 +341,8 @@ grant execute on function private.listing_public(uuid) to anon, authenticated;
 grant execute on function private.listing_seller_count(uuid, uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
--- 4. Guard (copy of public.guard_guide_package, plus the marketplace rules). Not security definer:
--- private.is_trusted() sees the real caller (admins with two-step sign-in, service role, SQL editor).
--- Errors carry 'marketplace:<code>' for the screens.
+-- 4. Guard (copy of public.guard_guide_package plus the marketplace rules). Not security definer:
+-- private.is_trusted() sees the real caller. Errors carry 'marketplace:<code>' for the screens.
 -- ---------------------------------------------------------------------------
 create or replace function private.guard_listing()
 returns trigger
@@ -327,6 +359,7 @@ begin
     new.is_sample := coalesce(v_seller.is_sample, false);
     if new.status in ('approved', 'rejected') and (tg_op = 'INSERT' or new.status is distinct from old.status) then
       new.reviewed_at := now();
+      new.reviewed_by := (select auth.uid());
     end if;
     return new;
   end if;
@@ -368,31 +401,38 @@ begin
     end if;
     new.review_note := null;
     new.reviewed_at := null;
+    new.reviewed_by := null;
     new.photos := '{}';
     new.is_sample := coalesce(v_seller.is_sample, false);
+    new.created_at := now();
+    new.updated_at := now();
     return new;
   end if;
 
   new.review_note := old.review_note;
   new.reviewed_at := old.reviewed_at;
+  new.reviewed_by := old.reviewed_by;
   new.photos := old.photos;
   new.is_sample := old.is_sample;
   new.created_at := old.created_at;
   if new.status not in ('draft', 'pending') then
     new.status := old.status;
   end if;
-  if new.status = 'pending' and old.status <> 'pending' and not coalesce(v_seller.approved, false) then
-    raise exception 'marketplace:seller_not_approved' using errcode = '42501';
-  end if;
-  if new.status = old.status and old.status in ('approved', 'rejected')
+  -- Only an approved item goes back to review by itself; a rejected one waits for the seller.
+  if new.status = 'approved' and old.status = 'approved'
      and (new.title, new.description, new.category, new.pillar, new.region, new.listing_type, new.condition,
           new.condition_note, new.brand, new.specs, new.price_tzs, new.price_usd, new.price_per_day_tzs,
-          new.price_per_day_usd, new.deposit_note, new.delivery_note, new.price_from_usd, new.price_note)
+          new.price_per_day_usd, new.deposit_note, new.pickup, new.delivery, new.delivery_note,
+          new.price_from_usd, new.price_note)
      is distinct from
          (old.title, old.description, old.category, old.pillar, old.region, old.listing_type, old.condition,
           old.condition_note, old.brand, old.specs, old.price_tzs, old.price_usd, old.price_per_day_tzs,
-          old.price_per_day_usd, old.deposit_note, old.delivery_note, old.price_from_usd, old.price_note) then
+          old.price_per_day_usd, old.deposit_note, old.pickup, old.delivery, old.delivery_note,
+          old.price_from_usd, old.price_note) then
     new.status := 'pending';
+  end if;
+  if new.status = 'pending' and old.status <> 'pending' and not coalesce(v_seller.approved, false) then
+    raise exception 'marketplace:seller_not_approved' using errcode = '42501';
   end if;
   return new;
 end;
@@ -458,13 +498,33 @@ create policy "Sellers and admins delete items" on public.listings
   for delete to authenticated
   using ((select private.listing_is_mine(provider_id, guide_id)) or (select private.is_admin()));
 
+-- Review status and note for the seller and admins (the note is not in the column grants).
+create or replace function public.listing_review(p_id uuid)
+returns table (review_status public.package_status, review_note text, reviewed_at timestamptz)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if not (private.listing_owned_by_me(p_id) or (select private.is_admin())) then
+    raise exception 'marketplace:not_yours' using errcode = '42501';
+  end if;
+  return query select l.status, l.review_note, l.reviewed_at from public.listings l where l.id = p_id;
+end;
+$$;
+
+revoke all on function public.listing_review(uuid) from public, anon;
+grant execute on function public.listing_review(uuid) to authenticated;
+
 -- ---------------------------------------------------------------------------
 -- 6. Variants (at most 30 per item)
 -- ---------------------------------------------------------------------------
 create table public.listing_variants (
   id uuid primary key default gen_random_uuid(),
   listing_id uuid not null references public.listings (id) on delete cascade,
-  label text not null check (char_length(btrim(label)) between 1 and 60),
+  label text not null check (char_length(label) <= 60 and btrim(label) <> ''),
   options jsonb not null default '{}'::jsonb check (private.listing_variant_options_ok(options)),
   stock int check (stock between 0 and 100000),
   price_tzs numeric(14, 2) check (price_tzs >= 0),
@@ -480,15 +540,16 @@ create trigger listing_variants_updated_at
   before update on public.listing_variants
   for each row execute function public.set_updated_at();
 
--- Not security definer. A new variant, or a changed label, options or price, sends an approved or
--- rejected item back to review (stock and order do not).
+-- Not security definer. Same seller rules as the item. A new variant, or a changed label, options or
+-- price, sends an approved item back to review (stock and order do not).
 create or replace function private.guard_listing_variant()
 returns trigger
 language plpgsql
 set search_path = ''
 as $$
 declare
-  v_listing uuid := case when tg_op = 'DELETE' then old.listing_id else new.listing_id end;
+  v_listing uuid;
+  v record;
 begin
   if private.is_trusted() then
     if tg_op = 'DELETE' then
@@ -496,6 +557,7 @@ begin
     end if;
     return new;
   end if;
+  v_listing := case when tg_op = 'DELETE' then old.listing_id else new.listing_id end;
   if not private.listing_owned_by_me(v_listing) then
     raise exception 'marketplace:not_yours' using errcode = '42501';
   end if;
@@ -508,15 +570,30 @@ begin
   if tg_op = 'UPDATE' and new.listing_id <> old.listing_id then
     raise exception 'marketplace:not_yours' using errcode = '42501';
   end if;
+  select s.approved, s.is_shop, s.listing_type, s.status into v from private.listing_item_seller(new.listing_id) s;
+  if coalesce(v.is_shop, false) then
+    raise exception 'marketplace:shop_reserved' using errcode = '42501';
+  end if;
+  if not coalesce(v.approved, false) then
+    raise exception 'marketplace:seller_not_approved' using errcode = '42501';
+  end if;
+  if v.listing_type = 'rent' and not private.feature_on('marketplace_rentals') then
+    raise exception 'marketplace:rentals_off' using errcode = '42501';
+  end if;
   if tg_op = 'INSERT' then
     perform pg_advisory_xact_lock(hashtext('listing-variants:' || new.listing_id::text));
-    if (select count(*) from public.listing_variants v where v.listing_id = new.listing_id) >= 30 then
+    if (select count(*) from public.listing_variants lv where lv.listing_id = new.listing_id) >= 30 then
       raise exception 'marketplace:too_many_variants' using errcode = '23514';
     end if;
+    new.created_at := now();
+    new.updated_at := now();
+  else
+    new.created_at := old.created_at;
   end if;
-  if tg_op = 'INSERT'
-     or (new.label, new.options, new.price_tzs, new.price_usd) is distinct from (old.label, old.options, old.price_tzs, old.price_usd) then
-    update public.listings l set status = 'pending' where l.id = new.listing_id and l.status in ('approved', 'rejected');
+  if v.status = 'approved'
+     and (tg_op = 'INSERT'
+          or (new.label, new.options, new.price_tzs, new.price_usd) is distinct from (old.label, old.options, old.price_tzs, old.price_usd)) then
+    update public.listings l set status = 'pending' where l.id = new.listing_id and l.status = 'approved';
   end if;
   return new;
 end;
@@ -547,6 +624,10 @@ create policy "Sellers and admins delete variants" on public.listing_variants
 -- ---------------------------------------------------------------------------
 -- 7. Product photos (media). Re-created from 20261126000100 with the changes marked S12.
 -- ---------------------------------------------------------------------------
+-- S12: the photos the admin approved for publishing (set only by admin_review_listing).
+alter table public.media add column publish_ok_at timestamptz;
+create index media_product_pending_idx on public.media (subject_id) where field = 'product' and state = 'pending';
+
 -- S12: guide sellers.
 create or replace function private.media_subject_owner(p_kind public.media_subject_kind, p_id uuid)
 returns uuid
@@ -565,7 +646,7 @@ as $$
   end;
 $$;
 
--- S12: a product is public when the item is approved, published and its seller approved.
+-- S12: a product is public when the item is shown (private.listing_public).
 create or replace function private.media_subject_public(p_kind public.media_subject_kind, p_id uuid)
 returns boolean
 language sql
@@ -594,8 +675,6 @@ $$;
 revoke execute on function private.media_row_bucket(public.media_field, public.media_state) from public;
 grant execute on function private.media_row_bucket(public.media_field, public.media_state) to authenticated;
 
--- S12: media_row_bucket instead of media_field_bucket, so the pending copy of an approved product
--- photo may be deleted.
 create or replace function private.media_path_deletable(p_bucket text, p_name text)
 returns boolean
 language sql
@@ -615,6 +694,114 @@ as $$
   end;
 $$;
 
+-- S12: main photo. For a product of an approved item with checked photos, only a checked photo can be
+-- main; p_preferred wins when allowed. Security invoker (owners change only their own rows).
+create or replace function private.media_pick_main(p_kind public.media_subject_kind, p_subject uuid,
+                                                   p_field public.media_field, p_preferred uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_checked_only boolean;
+  v_main uuid;
+begin
+  v_checked_only := p_field = 'product'
+    and exists (select 1 from public.listings l where l.id = p_subject and l.status = 'approved')
+    and exists (select 1 from public.media n where n.subject_kind = p_kind and n.subject_id = p_subject
+                  and n.field = p_field and n.state = 'checked');
+  select n.id into v_main from public.media n
+  where n.subject_kind = p_kind and n.subject_id = p_subject and n.field = p_field
+    and n.state not in ('uploading', 'removed') and (not v_checked_only or n.state = 'checked')
+  order by (n.id = p_preferred) desc, n.sort, n.id
+  limit 1;
+  if v_main is null then
+    return;
+  end if;
+  update public.media m set is_main = false
+  where m.subject_kind = p_kind and m.subject_id = p_subject and m.field = p_field and m.is_main and m.id <> v_main;
+  update public.media m set is_main = true where m.id = v_main and not m.is_main;
+end;
+$$;
+
+revoke execute on function private.media_pick_main(public.media_subject_kind, uuid, public.media_field, uuid) from public, anon;
+grant execute on function private.media_pick_main(public.media_subject_kind, uuid, public.media_field, uuid) to authenticated;
+
+-- S12: main photo through private.media_pick_main.
+create or replace function public.reorder_media(
+  p_subject_kind public.media_subject_kind,
+  p_subject_id uuid,
+  p_field public.media_field,
+  p_ids uuid[]
+)
+returns void
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_have uuid[];
+begin
+  if private.media_subject_owner(p_subject_kind, p_subject_id) is distinct from (select auth.uid()) then
+    raise exception 'media:not_yours' using errcode = '42501';
+  end if;
+  select coalesce(array_agg(m.id order by m.id), '{}') into v_have from public.media m
+  where m.subject_kind = p_subject_kind and m.subject_id = p_subject_id and m.field = p_field
+    and m.state not in ('uploading', 'removed');
+  if cardinality(v_have) = 0 or coalesce(cardinality(p_ids), 0) <> cardinality(v_have)
+     or (select array_agg(x order by x) from unnest(p_ids) x) <> v_have then
+    raise exception 'media:not_yours' using errcode = '22023';
+  end if;
+  update public.media m
+  set sort = o.ord - 1
+  from unnest(p_ids) with ordinality as o(mid, ord)
+  where m.id = o.mid;
+  perform private.media_pick_main(p_subject_kind, p_subject_id, p_field, p_ids[1]);
+end;
+$$;
+
+revoke all on function public.reorder_media(public.media_subject_kind, uuid, public.media_field, uuid[]) from public, anon;
+grant execute on function public.reorder_media(public.media_subject_kind, uuid, public.media_field, uuid[]) to authenticated;
+
+-- S12: next main photo through private.media_pick_main; returns the bucket the files are in now.
+create or replace function public.remove_my_media(p_id uuid)
+returns table (bucket text, staging text, paths text[])
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_kind public.media_subject_kind;
+  v_subject uuid;
+  v_field public.media_field;
+  v_state public.media_state;
+  v_main boolean;
+  v_path text;
+  v_thumb text;
+begin
+  if not private.media_is_mine(p_id) then
+    raise exception 'media:not_yours' using errcode = '42501';
+  end if;
+  select m.subject_kind, m.subject_id, m.field, m.state, m.is_main, m.path, m.thumb_path
+    into v_kind, v_subject, v_field, v_state, v_main, v_path, v_thumb
+  from public.media m where m.id = p_id;
+  if not found then
+    raise exception 'media:not_yours' using errcode = '42501';
+  end if;
+  if v_state <> 'removed' then
+    update public.media m set state = 'removed', removed_reason = 'owner' where m.id = p_id;
+    if v_main then
+      perform private.media_pick_main(v_kind, v_subject, v_field, null);
+    end if;
+  end if;
+  return query select private.media_row_bucket(v_field, v_state), 'media-staging'::text, array[v_path, v_thumb];
+end;
+$$;
+
+revoke all on function public.remove_my_media(uuid) from public, anon;
+grant execute on function public.remove_my_media(uuid) to authenticated;
+
 -- S12: product photos only while the marketplace is on (also for direct inserts).
 create or replace function private.guard_media_product()
 returns trigger
@@ -622,8 +809,11 @@ language plpgsql
 set search_path = ''
 as $$
 begin
-  if new.field = 'product' and current_user in ('anon', 'authenticated') and not private.feature_on('marketplace') then
-    raise exception 'media:switched_off' using errcode = '42501';
+  if new.field = 'product' and current_user in ('anon', 'authenticated') then
+    if not private.feature_on('marketplace') then
+      raise exception 'media:switched_off' using errcode = '42501';
+    end if;
+    new.publish_ok_at := null;
   end if;
   return new;
 end;
@@ -676,48 +866,6 @@ $$;
 revoke all on function public.svc_claim_media(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.svc_claim_media(uuid, uuid) to service_role;
 
--- S12: returns the bucket the files are in now (media_row_bucket).
-create or replace function public.remove_my_media(p_id uuid)
-returns table (bucket text, staging text, paths text[])
-language plpgsql
-security invoker
-set search_path = ''
-as $$
-declare
-  v_kind public.media_subject_kind;
-  v_subject uuid;
-  v_field public.media_field;
-  v_state public.media_state;
-  v_main boolean;
-  v_path text;
-  v_thumb text;
-begin
-  if not private.media_is_mine(p_id) then
-    raise exception 'media:not_yours' using errcode = '42501';
-  end if;
-  select m.subject_kind, m.subject_id, m.field, m.state, m.is_main, m.path, m.thumb_path
-    into v_kind, v_subject, v_field, v_state, v_main, v_path, v_thumb
-  from public.media m where m.id = p_id;
-  if not found then
-    raise exception 'media:not_yours' using errcode = '42501';
-  end if;
-  if v_state <> 'removed' then
-    update public.media m set state = 'removed', removed_reason = 'owner' where m.id = p_id;
-    if v_main then
-      update public.media m set is_main = true
-      where m.id = (select n.id from public.media n
-                    where n.subject_kind = v_kind and n.subject_id = v_subject and n.field = v_field
-                      and n.state not in ('uploading', 'removed')
-                    order by n.sort, n.created_at limit 1);
-    end if;
-  end if;
-  return query select private.media_row_bucket(v_field, v_state), 'media-staging'::text, array[v_path, v_thumb];
-end;
-$$;
-
-revoke all on function public.remove_my_media(uuid) from public, anon;
-grant execute on function public.remove_my_media(uuid) to authenticated;
-
 -- S12: removal returns the bucket the files are in now.
 create or replace function public.admin_check_media(p_id uuid, p_decision text, p_reason text default 'admin')
 returns table (bucket text, paths text[])
@@ -744,6 +892,9 @@ begin
   elsif p_decision = 'removed' and p_reason in ('admin', 'report') then
     update public.media m set state = 'removed', removed_reason = p_reason, checked_at = now(), checked_by = (select auth.uid())
     where m.id = p_id;
+    if r.is_main then
+      perform private.media_pick_main(r.subject_kind, r.subject_id, r.field, null);
+    end if;
     return query select private.media_row_bucket(r.field, r.state), array[r.path, r.thumb_path];
   else
     raise exception 'Unknown decision' using errcode = '22023';
@@ -754,9 +905,10 @@ $$;
 revoke all on function public.admin_check_media(uuid, text, text) from public, anon;
 grant execute on function public.admin_check_media(uuid, text, text) to authenticated;
 
--- S12: 'published' lists the media-pending copy of an approved product photo; the named bucket of a
--- row follows media_row_bucket. Everything else as in 20261126000100.
-create or replace function public.svc_media_sweep_list(p_limit int default 500)
+-- S12: every file to delete, without a limit (the test reads it directly). As in 20261126000100, plus
+-- 'published': the media-pending copy of an approved product photo; 'unpublished': a copy in `media` of
+-- a still pending product photo after 24 hours (step c never ran). Named buckets follow media_row_bucket.
+create or replace function private.media_sweep_hits()
 returns table (bucket_id text, name text, reason text)
 language sql
 stable
@@ -779,25 +931,38 @@ as $$
     where not exists (select 1 from public.profiles p where p.id::text = o.folder)
     union all
     select o.bucket_id, o.name, 'removed'
-    from objs o
-    join named n on n.name = o.name and n.state = 'removed'
+    from objs o join named n on n.name = o.name and n.state = 'removed'
     union all
     select o.bucket_id, o.name, 'staged'
-    from objs o
-    join named n on n.name = o.name and n.state not in ('uploading', 'removed')
+    from objs o join named n on n.name = o.name and n.state not in ('uploading', 'removed')
     where o.bucket_id = 'media-staging'
     union all
     select o.bucket_id, o.name, 'published'
-    from objs o
-    join named n on n.name = o.name and n.field = 'product' and n.state in ('live', 'checked')
+    from objs o join named n on n.name = o.name and n.field = 'product' and n.state in ('live', 'checked')
     where o.bucket_id = 'media-pending'
+    union all
+    select o.bucket_id, o.name, 'unpublished'
+    from objs o join named n on n.name = o.name and n.field = 'product' and n.state = 'pending'
+    where o.bucket_id = 'media' and o.created_at < now() - interval '24 hours'
     union all
     select o.bucket_id, o.name, 'no_row'
     from objs o
     where o.created_at < now() - interval '24 hours'
       and not exists (select 1 from named n where n.name = o.name)
   )
-  select h.bucket_id, h.name, min(h.reason) from hits h group by h.bucket_id, h.name
+  select h.bucket_id, h.name, min(h.reason) from hits h group by h.bucket_id, h.name;
+$$;
+
+revoke execute on function private.media_sweep_hits() from public, anon, authenticated;
+
+create or replace function public.svc_media_sweep_list(p_limit int default 500)
+returns table (bucket_id text, name text, reason text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select h.bucket_id, h.name, h.reason from private.media_sweep_hits() h
   order by 1, 2
   limit greatest(1, least(coalesce(p_limit, 500), 1000));
 $$;
@@ -805,8 +970,8 @@ $$;
 revoke all on function public.svc_media_sweep_list(int) from public, anon, authenticated;
 grant execute on function public.svc_media_sweep_list(int) to service_role;
 
--- An object name in `media` is open for the admin's copy when it names a pending product photo of an
--- approved item.
+-- An object name in `media` is open for the admin's copy when it names a product photo the admin
+-- approved (publish_ok_at), still pending, of an approved item.
 create or replace function private.media_publish_slot(p_name text)
 returns boolean
 language sql
@@ -818,6 +983,7 @@ as $$
     select 1 from public.media m
     join public.listings l on l.id = m.subject_id
     where m.subject_kind = 'listing' and m.field = 'product' and m.state = 'pending'
+      and m.publish_ok_at is not null
       and (m.path = p_name or m.thumb_path = p_name)
       and l.status = 'approved');
 $$;
@@ -832,8 +998,9 @@ create policy "Media: admins publish approved product photos" on storage.objects
               and (select private.is_admin())
               and private.media_publish_slot(name));
 
--- The two copies in `media`: type as the path says, product size, thumbnail size, cache header.
--- Null when fine, else the reason (the same codes as private.media_object_check).
+-- The two copies in `media`: type as the path says, product size, thumbnail size, cache header, and the
+-- same size and eTag (when both are known) as the copy in `media-pending` (security review L5).
+-- Null when fine, else the reason.
 create or replace function private.media_published_problem(p_id uuid)
 returns text
 language plpgsql
@@ -846,17 +1013,25 @@ declare
   v_mime text;
   v_main record;
   v_thumb record;
+  v_pmain record;
+  v_pthumb record;
 begin
   select * into r from public.media m where m.id = p_id;
   if not found then
     return 'file_missing';
   end if;
   v_mime := case when r.path like '%.webp' then 'image/webp' else 'image/jpeg' end;
-  select (o.metadata ->> 'size')::bigint as size, o.metadata ->> 'mimetype' as type, o.metadata ->> 'cacheControl' as cache
+  select (o.metadata ->> 'size')::bigint as size, o.metadata ->> 'mimetype' as type, o.metadata ->> 'cacheControl' as cache,
+         btrim(o.metadata ->> 'eTag', '"') as etag
     into v_main from storage.objects o where o.bucket_id = 'media' and o.name = r.path;
-  select (o.metadata ->> 'size')::bigint as size, o.metadata ->> 'mimetype' as type, o.metadata ->> 'cacheControl' as cache
+  select (o.metadata ->> 'size')::bigint as size, o.metadata ->> 'mimetype' as type, o.metadata ->> 'cacheControl' as cache,
+         btrim(o.metadata ->> 'eTag', '"') as etag
     into v_thumb from storage.objects o where o.bucket_id = 'media' and o.name = r.thumb_path;
-  if v_main.size is null or v_thumb.size is null then
+  select (o.metadata ->> 'size')::bigint as size, btrim(o.metadata ->> 'eTag', '"') as etag
+    into v_pmain from storage.objects o where o.bucket_id = 'media-pending' and o.name = r.path;
+  select (o.metadata ->> 'size')::bigint as size, btrim(o.metadata ->> 'eTag', '"') as etag
+    into v_pthumb from storage.objects o where o.bucket_id = 'media-pending' and o.name = r.thumb_path;
+  if v_main.size is null or v_thumb.size is null or v_pmain.size is null or v_pthumb.size is null then
     return 'file_missing';
   elsif v_main.type is distinct from v_mime or v_thumb.type is distinct from v_mime then
     return 'file_type';
@@ -865,6 +1040,10 @@ begin
     return 'file_too_big';
   elsif v_main.cache is distinct from 'max-age=3600' or v_thumb.cache is distinct from 'max-age=3600' then
     return 'file_cache';
+  elsif v_main.size <> v_pmain.size or v_thumb.size <> v_pthumb.size
+     or (v_main.etag is not null and v_pmain.etag is not null and v_main.etag <> v_pmain.etag)
+     or (v_thumb.etag is not null and v_pthumb.etag is not null and v_thumb.etag <> v_pthumb.etag) then
+    return 'file_changed';
   end if;
   return null;
 end;
@@ -875,17 +1054,50 @@ revoke execute on function private.media_published_problem(uuid) from public, an
 -- ---------------------------------------------------------------------------
 -- 8. Admin review (two-step sign-in)
 -- ---------------------------------------------------------------------------
--- Approve (pending item, or an approved item with new photos) or reject with a note. Approving returns
--- the pending product photos the admin's server code copies to `media` (see the header).
-create or replace function public.admin_review_listing(p_id uuid, p_decision text, p_note text default null)
-returns table (media_id uuid, path text, thumb_path text)
+-- Pending items, and approved items with pending photos; oldest first. seen_updated_at goes back to
+-- admin_review_listing.
+create or replace function public.admin_listing_queue(p_limit int default 100)
+returns table (listing_id uuid, title text, status public.package_status, provider_id uuid, guide_id uuid,
+               is_sample boolean, review_note text, pending_photos int, waiting_since timestamptz, seen_updated_at timestamptz)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if not (select private.is_admin()) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  return query
+    select l.id, l.title, l.status, l.provider_id, l.guide_id, l.is_sample, l.review_note,
+           coalesce(ph.n, 0)::int,
+           least(case when l.status = 'pending' then l.updated_at end, ph.first_at),
+           greatest(l.updated_at, (select max(lv.updated_at) from public.listing_variants lv where lv.listing_id = l.id))
+    from public.listings l
+    left join lateral (select count(*) as n, min(m.created_at) as first_at from public.media m
+                       where m.subject_kind = 'listing' and m.subject_id = l.id and m.field = 'product'
+                         and m.state = 'pending') ph on true
+    where l.status = 'pending' or (l.status = 'approved' and coalesce(ph.n, 0) > 0)
+    order by 9 nulls last, 1
+    limit greatest(1, least(coalesce(p_limit, 100), 500));
+end;
+$$;
+
+-- Approve what the admin saw (steps a and Reject in the header).
+create or replace function public.admin_review_listing(p_id uuid, p_decision text, p_note text,
+                                                       p_seen_updated_at timestamptz, p_media_ids uuid[] default '{}')
+returns table (media_id uuid, media_state public.media_state, path text, thumb_path text)
 language plpgsql
 security definer
 set search_path = ''
 as $$
+#variable_conflict use_column
 declare
   v_status public.package_status;
+  v_changed timestamptz;
   v_note text := nullif(btrim(coalesce(p_note, '')), '');
+  v_ids uuid[] := coalesce(p_media_ids, '{}');
 begin
   if not (select private.is_admin()) then
     raise exception 'forbidden' using errcode = '42501';
@@ -893,34 +1105,52 @@ begin
   if char_length(v_note) > 500 then
     raise exception 'marketplace:note_too_long' using errcode = '22023';
   end if;
-  select l.status into v_status from public.listings l where l.id = p_id for update;
+  select l.status, greatest(l.updated_at, (select max(lv.updated_at) from public.listing_variants lv where lv.listing_id = l.id))
+    into v_status, v_changed
+  from public.listings l where l.id = p_id for update;
   if not found then
     raise exception 'marketplace:not_found' using errcode = 'P0002';
   end if;
+  if p_seen_updated_at is null or v_changed > p_seen_updated_at then
+    raise exception 'marketplace:changed' using errcode = '40001',
+      hint = 'The item changed after you opened it. Open it again.';
+  end if;
+  if v_status not in ('pending', 'approved') then
+    raise exception 'marketplace:not_pending' using errcode = '23514';
+  end if;
   if p_decision = 'approved' then
-    if v_status not in ('pending', 'approved') then
-      raise exception 'marketplace:not_pending' using errcode = '23514';
+    if exists (select 1 from unnest(v_ids) x
+               where not exists (select 1 from public.media m
+                                 where m.id = x and m.subject_kind = 'listing' and m.subject_id = p_id
+                                   and m.field = 'product' and m.state = 'pending')) then
+      raise exception 'marketplace:photo_not_pending' using errcode = '23514';
     end if;
-    update public.listings l set status = 'approved', review_note = v_note where l.id = p_id;
-    return query
-      select m.id, m.path, m.thumb_path from public.media m
-      where m.subject_kind = 'listing' and m.subject_id = p_id and m.field = 'product' and m.state = 'pending'
-      order by m.sort, m.created_at;
+    update public.listings l
+    set status = 'approved', review_note = v_note, reviewed_at = now(), reviewed_by = (select auth.uid())
+    where l.id = p_id;
+    update public.media m set publish_ok_at = now() where m.id = any (v_ids);
+    return query select m.id, m.state, m.path, m.thumb_path from public.media m
+      where m.id = any (v_ids) order by m.sort, m.id;
   elsif p_decision = 'rejected' then
     if v_note is null then
       raise exception 'marketplace:note_needed' using errcode = '22023';
     end if;
-    if v_status not in ('pending', 'approved') then
-      raise exception 'marketplace:not_pending' using errcode = '23514';
-    end if;
-    update public.listings l set status = 'rejected', review_note = v_note where l.id = p_id;
+    update public.listings l
+    set status = 'rejected', review_note = v_note, reviewed_at = now(), reviewed_by = (select auth.uid())
+    where l.id = p_id;
+    update public.media m set publish_ok_at = null
+    where m.subject_kind = 'listing' and m.subject_id = p_id and m.field = 'product' and m.state = 'pending';
+    return query select m.id, m.state, m.path, m.thumb_path from public.media m
+      where m.subject_kind = 'listing' and m.subject_id = p_id and m.field = 'product' and m.state = 'checked'
+      order by m.sort, m.id;
   else
     raise exception 'Unknown decision' using errcode = '22023';
   end if;
 end;
 $$;
 
--- After the copy: checks the stored files and makes the photo public ('checked'). Returns the
+-- After the copy (step b): only a photo approved in step a, of an approved item. Checks the stored
+-- files, makes the photo public ('checked'), keeps a checked main photo, and returns the
 -- `media-pending` names to delete.
 create or replace function public.admin_publish_product_media(p_id uuid)
 returns table (bucket text, paths text[])
@@ -931,6 +1161,7 @@ as $$
 declare
   r public.media;
   v_problem text;
+  v_main uuid;
 begin
   if not (select private.is_admin()) then
     raise exception 'forbidden' using errcode = '42501';
@@ -938,6 +1169,9 @@ begin
   select * into r from public.media m where m.id = p_id for update;
   if not found or r.field <> 'product' or r.state <> 'pending' then
     raise exception 'This photo cannot be published now' using errcode = '23514';
+  end if;
+  if r.publish_ok_at is null then
+    raise exception 'marketplace:photo_not_approved' using errcode = '23514';
   end if;
   if not exists (select 1 from public.listings l where l.id = r.subject_id and l.status = 'approved') then
     raise exception 'marketplace:not_approved' using errcode = '23514';
@@ -947,13 +1181,19 @@ begin
     raise exception 'media:%', v_problem using errcode = '23514';
   end if;
   update public.media m set state = 'checked', checked_at = now(), checked_by = (select auth.uid()) where m.id = p_id;
+  select m.id into v_main from public.media m
+  where m.subject_kind = r.subject_kind and m.subject_id = r.subject_id and m.field = r.field
+    and m.is_main and m.state <> 'removed';
+  perform private.media_pick_main(r.subject_kind, r.subject_id, r.field, v_main);
   return query select 'media-pending'::text, array[r.path, r.thumb_path];
 end;
 $$;
 
-revoke all on function public.admin_review_listing(uuid, text, text) from public, anon;
+revoke all on function public.admin_listing_queue(int) from public, anon;
+revoke all on function public.admin_review_listing(uuid, text, text, timestamptz, uuid[]) from public, anon;
 revoke all on function public.admin_publish_product_media(uuid) from public, anon;
-grant execute on function public.admin_review_listing(uuid, text, text) to authenticated;
+grant execute on function public.admin_listing_queue(int) to authenticated;
+grant execute on function public.admin_review_listing(uuid, text, text, timestamptz, uuid[]) to authenticated;
 grant execute on function public.admin_publish_product_media(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
@@ -967,11 +1207,13 @@ security definer
 set search_path = ''
 as $$
   select private.lead_target_ok(p_guide, p_provider)
-     and (p_listing is null or exists (
-            select 1 from public.listings l
-            where l.id = p_listing and l.status = 'approved' and l.is_published
-              and ((p_provider is not null and l.provider_id = p_provider)
-                   or (p_guide is not null and l.guide_id = p_guide))));
+     and (p_listing is null or (
+            private.feature_on('marketplace')
+            and exists (
+              select 1 from public.listings l
+              where l.id = p_listing and private.listing_public(l.id)
+                and ((p_provider is not null and l.provider_id = p_provider)
+                     or (p_guide is not null and l.guide_id = p_guide)))));
 $$;
 
 revoke execute on function private.lead_target_ok(uuid, uuid, uuid) from public;

@@ -29,18 +29,18 @@ describe('marketplace matches the migration', () => {
   it('limits', () => {
     const L = MARKETPLACE_LIMITS;
     expect(sql).toContain(`listing_seller_count(new.provider_id, new.guide_id) >= ${L.itemsPerSeller}`);
-    expect(sql).toContain(`where v.listing_id = new.listing_id) >= ${L.variantsPerItem}`);
+    expect(sql).toContain(`where lv.listing_id = new.listing_id) >= ${L.variantsPerItem}`);
     expect(sql).toContain(`jsonb_array_length(p_specs) > ${L.specsMax}`);
-    expect(sql).toContain(`char_length(btrim(e.item ->> 'key')) not between 1 and ${L.specKeyMax}`);
-    expect(sql).toContain(`char_length(btrim(e.item ->> 'value')) not between 1 and ${L.specValueMax}`);
+    expect(sql).toContain(`char_length(e.item ->> 'key') > ${L.specKeyMax} or btrim(e.item ->> 'key') = ''`);
+    expect(sql).toContain(`char_length(e.item ->> 'value') > ${L.specValueMax} or btrim(e.item ->> 'value') = ''`);
     expect(sql).toContain(`condition_note text check (char_length(condition_note) <= ${L.conditionNoteMax})`);
     expect(sql).toContain(`brand text check (char_length(brand) <= ${L.brandMax})`);
     expect(sql).toContain(`deposit_note text check (char_length(deposit_note) <= ${L.depositNoteMax})`);
     expect(sql).toContain(`delivery_note text check (char_length(delivery_note) <= ${L.deliveryNoteMax})`);
-    expect(sql).toContain(`char_length(btrim(title)) between ${L.titleMin} and ${L.titleMax}`);
+    expect(sql).toContain(`char_length(title) <= ${L.titleMax} and char_length(btrim(title)) >= ${L.titleMin}`);
     expect(sql).toContain(`char_length(description) <= ${L.descriptionMax}`);
-    expect(sql).toContain(`char_length(btrim(label)) between 1 and ${L.variantLabelMax}`);
-    expect(sql).toContain(`char_length(btrim(e.value #>> '{}')) not between 1 and ${L.variantOptionMax}`);
+    expect(sql).toContain(`char_length(label) <= ${L.variantLabelMax} and btrim(label) <> ''`);
+    expect(sql).toContain(`char_length(e.value #>> '{}') > ${L.variantOptionMax} or btrim(e.value #>> '{}') = ''`);
     expect(sql).toContain(`char_length(v_note) > ${L.reviewNoteMax}`);
     expect(L.photosPerItem).toBe(UPLOAD_SPECS.product.maxCount);
     expect(quoted(sql.match(/when e\.key not in \(([^)]*)\)/)![1])).toEqual([...variantOptionKeys]);
@@ -55,6 +55,10 @@ describe('marketplace matches the migration', () => {
     expect(sql).toContain("using (status = 'approved' and is_published and (select private.listing_seller_public(provider_id, guide_id)));");
     expect(sql).toContain('new.review_note := old.review_note;');
     expect(sql).toContain('new.is_sample := old.is_sample;');
+    expect(sql).toContain('old.price_per_day_usd, old.deposit_note, old.pickup, old.delivery, old.delivery_note,');
+    expect(sql).toContain("if new.status = 'approved' and old.status = 'approved'");
+    expect(sql).not.toMatch(/grant select on public\.listings to/);
+    expect(sql.match(/grant select \(([^)]*)\)\s+on public\.listings/)![1]).not.toMatch(/review_note|reviewed_by/);
   });
   it('the migration stays under 60 KB', () => {
     expect(Buffer.byteLength(sql, 'utf8')).toBeLessThan(60 * 1024);
@@ -74,6 +78,8 @@ describe('checks', () => {
     expect(specsOk([{ key: 'Weight', value: '1 kg', extra: 'x' }])).toBe(false);
     expect(specsOk([{ key: ' ', value: 'x' }])).toBe(false);
     expect(specsOk([{ key: 'k'.repeat(41), value: 'x' }])).toBe(false);
+    expect(specsOk([{ key: ' ' + 'k'.repeat(40), value: 'x' }])).toBe(false);
+    expect(specsOk([{ key: 'k'.repeat(40), value: 'x' }])).toBe(true);
     expect(specsOk([{ key: 'k', value: 'v'.repeat(121) }])).toBe(false);
     expect(specsOk(Array.from({ length: 21 }, (_, i) => ({ key: `k${i}`, value: 'v' })))).toBe(false);
     expect(specsOk({})).toBe(false);

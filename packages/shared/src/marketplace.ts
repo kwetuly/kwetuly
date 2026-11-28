@@ -54,6 +54,9 @@ export const marketplaceErrorCodes = [
   'not_approved',
   'note_needed',
   'note_too_long',
+  'changed',
+  'photo_not_pending',
+  'photo_not_approved',
 ] as const;
 export type MarketplaceErrorCode = (typeof marketplaceErrorCodes)[number] | 'generic';
 
@@ -97,9 +100,8 @@ export function specsOk(specs: unknown): boolean {
     if (keys.length !== 2 || keys[0] !== 'key' || keys[1] !== 'value') return false;
     const { key, value } = s as Record<string, unknown>;
     if (typeof key !== 'string' || typeof value !== 'string') return false;
-    const k = [...key.trim()].length;
-    const v = [...value.trim()].length;
-    return k >= 1 && k <= MARKETPLACE_LIMITS.specKeyMax && v >= 1 && v <= MARKETPLACE_LIMITS.specValueMax;
+    // As the SQL: the stored text counts towards the limit; only spaces is refused.
+    return key.trim() !== '' && [...key].length <= MARKETPLACE_LIMITS.specKeyMax && value.trim() !== '' && [...value].length <= MARKETPLACE_LIMITS.specValueMax;
   });
 }
 
@@ -110,8 +112,7 @@ export function variantOptionsOk(options: unknown): boolean {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return false;
   return Object.entries(options).every(([k, v]) => {
     if (!(variantOptionKeys as readonly string[]).includes(k) || typeof v !== 'string') return false;
-    const n = [...v.trim()].length;
-    return n >= 1 && n <= MARKETPLACE_LIMITS.variantOptionMax;
+    return v.trim() !== '' && [...v].length <= MARKETPLACE_LIMITS.variantOptionMax;
   });
 }
 
