@@ -6,6 +6,14 @@
 -- Slice S12, second file (QA and security re-checks 2026-11-28): the item guard, the variant guard,
 -- the product photo guard and remove_my_media, the check of published copies, and the admin review.
 -- Needs: 20261203020000_marketplace_listings.sql and everything it needs.
+-- The first file creates placeholder guards (section 10) that refuse every client write with
+-- 'marketplace:not_ready'; this file replaces their bodies and triggers. If this file fails, run it again.
+--
+-- Rules for later code (security re-check 3):
+--   - No service-role or other server code may change listings.status; only admin_review_listing approves
+--     or rejects (it stamps reviewed_at and reviewed_by and handles the photos).
+--   - For S13: an admin takes an approved item down with is_published = false, or rejects it through
+--     admin_review_listing (which also returns its public photos to take down).
 --
 -- Approval (admin, two-step session; only these functions approve or reject; a direct update by any
 -- signed-in account, admins included, is refused with 'marketplace:review_only'):
@@ -19,11 +27,12 @@
 --      microseconds), never through a JavaScript Date (milliseconds only, so every review would be refused).
 --   b. For each row the admin's server code downloads path and thumb_path from `media-pending` and uploads
 --      them under the SAME names to `media` with cacheControl '3600', the same content type, upsert false,
---      in one request (no multipart/resumable upload), so the stored eTag is the MD5 of the bytes. The
+--      in one request (no multipart/resumable upload), so the stored eTag is the MD5 of the bytes (a pending
+--      copy with an MD5 eTag needs the same eTag on the public copy). The
 --      media-finish function uploads the same way. Storage policy "Media: admins publish approved product
 --      photos" allows exactly the marked names.
 --   c. public.admin_publish_product_media(media_id): both copies in `media` checked (type, size, cache;
---      same size as the pending copy, and the same eTag when both are 32-character MD5 values); the photo
+--      same size as the pending copy, and its eTag whenever the pending copy's eTag is an MD5 value); the photo
 --      becomes 'checked' (public); returns the `media-pending` names to delete. A `media` copy whose step c
 --      never ran is swept after 24 hours.
 --   Reject: admin_review_listing(id, 'rejected', note, seen_updated_at); the note is required. Returns the
@@ -318,6 +327,7 @@ create trigger listing_variants_deleted
 -- ---------------------------------------------------------------------------
 -- New product photos only while the marketplace is on (also direct inserts). A client cannot make an
 -- unchecked photo the main one while the item is approved and has checked photos (security Low 4).
+-- Shop photos: trusted callers only.
 create or replace function private.guard_media_product()
 returns trigger
 language plpgsql
@@ -326,6 +336,12 @@ as $$
 begin
   if new.field <> 'product' or current_user not in ('anon', 'authenticated') then
     return new;
+  end if;
+  -- QA re-check 3: the Shop's photos are added, reordered and changed only by trusted callers (this
+  -- covers start_media_upload, reorder_media, remove_my_media and direct writes).
+  if not private.is_trusted() and new.subject_kind = 'listing'
+     and coalesce((select s.is_shop from private.listing_item_seller(new.subject_id) s), false) then
+    raise exception 'marketplace:shop_reserved' using errcode = '42501';
   end if;
   if tg_op = 'INSERT' then
     if not private.feature_on('marketplace') then
@@ -391,8 +407,9 @@ revoke all on function public.remove_my_media(uuid) from public, anon;
 grant execute on function public.remove_my_media(uuid) to authenticated;
 
 -- The two copies in `media`: type as the path says, product size, thumbnail size, cache header, and the
--- same size as the copy in `media-pending`; the same eTag too when both are 32-character MD5 values
--- (security Low 2: single-request uploads, see the header). Null when fine, else the reason.
+-- same size as the copy in `media-pending`; when the pending copy's eTag is a 32-character MD5 value, the
+-- public copy must have the same one (security Low 2 and L-a: single-request uploads, see the header).
+-- Null when fine, else the reason.
 create or replace function private.media_published_problem(p_id uuid)
 returns text
 language plpgsql
@@ -433,8 +450,8 @@ begin
   elsif v_main.cache is distinct from 'max-age=3600' or v_thumb.cache is distinct from 'max-age=3600' then
     return 'file_cache';
   elsif v_main.size <> v_pmain.size or v_thumb.size <> v_pthumb.size
-     or (v_main.etag ~ '^[0-9a-f]{32}$' and v_pmain.etag ~ '^[0-9a-f]{32}$' and v_main.etag <> v_pmain.etag)
-     or (v_thumb.etag ~ '^[0-9a-f]{32}$' and v_pthumb.etag ~ '^[0-9a-f]{32}$' and v_thumb.etag <> v_pthumb.etag) then
+     or (v_pmain.etag ~ '^[0-9a-f]{32}$' and v_main.etag is distinct from v_pmain.etag)
+     or (v_pthumb.etag ~ '^[0-9a-f]{32}$' and v_thumb.etag is distinct from v_pthumb.etag) then
     return 'file_changed';
   end if;
   return null;

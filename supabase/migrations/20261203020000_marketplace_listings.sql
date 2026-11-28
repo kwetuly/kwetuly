@@ -1,6 +1,7 @@
 -- STATUS: NOT APPLIED anywhere. Walter pastes live SQL himself; run it on a test project first, then
 -- 20261203020100_marketplace_listings_fixes.sql (always both files, in this order, in one go: the item,
--- variant and photo guards and the admin review are in the second file), then
+-- variant and photo guards and the admin review are in the second file; until it runs, section 10's
+-- placeholders refuse every client write with 'marketplace:not_ready'), then
 -- supabase/checks/marketplace_listings_tests.sql, then the security advisors.
 --
 -- Slice S12: marketplace data, backend only (design docs/team/design-2026-11-24.md 9.1; brief
@@ -74,6 +75,7 @@ set search_path = ''
 as $$
   select regexp_replace(p, '^[ \t\n\r\v\f\u00a0]+|[ \t\n\r\v\f\u00a0]+$', '', 'g');
 $$;
+
 create or replace function private.listing_specs_ok(p_specs jsonb)
 returns boolean
 language sql
@@ -210,7 +212,8 @@ $$;
 revoke execute on function private.provider_is_shop(uuid) from public, anon;
 grant execute on function private.provider_is_shop(uuid) to authenticated, service_role;
 
--- As postgres; the guards (second file) do not exist yet. Old categories were business types.update public.listings l
+-- As postgres; the guards (second file) do not exist yet. Old categories were business types.
+update public.listings l
 set category = private.listing_legacy_category(l.category),
     listing_type = case when l.category = 'gear_rental' then 'rent' else 'sell' end,
     condition = case when l.category = 'gear_rental' then 'used' else 'new' end,
@@ -227,7 +230,6 @@ alter table public.listings
     listing_type = 'rent' or (price_per_day_tzs is null and price_per_day_usd is null and deposit_note is null));
 -- Title, description and price note lengths are checked by the item guard (second file) when the text
 -- is written, so old rows outside the limits never block other changes (QA Low 4).
-
 
 create index listings_guide_id_idx on public.listings (guide_id) where guide_id is not null;
 create index listings_market_idx on public.listings (category, created_at desc) where status = 'approved' and is_published;
@@ -255,7 +257,6 @@ set search_path = ''
 as $$
   select p.owner_id, p.verification_status = 'approved', p.is_sample, private.provider_is_shop(p.id)
   from public.providers p
-
   where p_provider is not null and p.id = p_provider
   union all
   select g.owner_id, g.verification_status = 'approved', g.is_sample, false
@@ -868,3 +869,69 @@ revoke execute on function private.snapshot_lead_listing() from public, anon, au
 create trigger leads_listing_snapshot
   before insert or update on public.leads
   for each row execute function private.snapshot_lead_listing();
+
+-- ---------------------------------------------------------------------------
+-- 10. Placeholder guards (security re-check 3, Medium). If this file is applied and the second one is
+-- not, signed-in and signed-out callers can change nothing here: every write by anon or authenticated
+-- (admins included) is refused with 'marketplace:not_ready'. 20261203020100 replaces these function
+-- bodies and triggers with the real guards. Trusted server callers (postgres, service role) pass.
+-- ---------------------------------------------------------------------------
+create or replace function private.guard_listing()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if current_user in ('anon', 'authenticated') then
+    raise exception 'marketplace:not_ready' using errcode = '42501';
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function private.guard_listing_variant()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if current_user in ('anon', 'authenticated') then
+    raise exception 'marketplace:not_ready' using errcode = '42501';
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+-- Product photos only; avatar, cover and gallery photos are not affected.
+create or replace function private.guard_media_product()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if new.field = 'product' and current_user in ('anon', 'authenticated') then
+    raise exception 'marketplace:not_ready' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+revoke execute on function private.guard_listing() from public, anon, authenticated;
+revoke execute on function private.guard_listing_variant() from public, anon, authenticated;
+revoke execute on function private.guard_media_product() from public, anon, authenticated;
+
+create trigger listings_guard
+  before insert or update or delete on public.listings
+  for each row execute function private.guard_listing();
+create trigger listing_variants_guard
+  before insert or update or delete on public.listing_variants
+  for each row execute function private.guard_listing_variant();
+create trigger media_guard_product
+  before insert or update on public.media
+  for each row execute function private.guard_media_product();

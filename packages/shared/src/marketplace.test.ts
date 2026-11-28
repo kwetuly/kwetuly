@@ -63,6 +63,23 @@ describe('marketplace matches the migration', () => {
     expect(sql).not.toMatch(/grant select on public\.listings to/);
     expect(sql.match(/grant select \(([^)]*)\)\s+on public\.listings/)![1]).not.toMatch(/review_note|reviewed_by/);
   });
+  it('no statement is glued to a comment or to the statement before it', () => {
+    const nl = String.fromCharCode(10);
+    expect(main).toContain(`${nl}update public.listings l${nl}set category = private.listing_legacy_category`);
+    const checks = readFileSync(new URL('../../../supabase/checks/marketplace_listings_tests.sql', import.meta.url), 'utf8');
+    const glued = /[.;](update|select|insert|create|alter|drop|grant|revoke|delete|set local|reset) /;
+    for (const [name, text] of [['main', main], ['fixes', fixes], ['checks', checks]] as const) {
+      const bad = text.split(nl).filter((line) => glued.test(line));
+      expect(bad, name).toEqual([]);
+    }
+  });
+  it('first file has placeholder guards until the second replaces them', () => {
+    for (const fn of ['guard_listing', 'guard_listing_variant', 'guard_media_product']) {
+      expect(main).toContain(`create or replace function private.${fn}()`);
+      expect(fixes).toContain(`create or replace function private.${fn}()`);
+    }
+    expect(main).toContain("raise exception 'marketplace:not_ready'");
+  });
   it('both migrations stay under 60 KB', () => {
     expect(Buffer.byteLength(main, 'utf8')).toBeLessThan(60 * 1024);
     expect(Buffer.byteLength(fixes, 'utf8')).toBeLessThan(60 * 1024);

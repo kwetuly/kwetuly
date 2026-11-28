@@ -294,10 +294,18 @@ reset role;
 
 -- The Shop's items, variants and photos are deleted only by trusted callers (QA Medium 2).
 insert into public.listing_variants (id, listing_id, label) values ('e0e0e0e0-0000-4000-8000-000000000005', 'c0c0c0c0-0000-4000-8000-000000000005', 'Size M');
-insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, consent_version)
+-- Made by postgres, so consented_at is given here (guard_media fills it only for clients). f05 is still
+-- uploading; f06 is a finished photo waiting for review.
+insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, consent_version, consented_at,
+                          state, mime, bytes, width, height, finished_at)
 values ('f0f0f0f0-0000-4000-8000-000000000005', 'd4d4d4d4-0000-4000-8000-0000000000d4', 'listing', 'c0c0c0c0-0000-4000-8000-000000000005', 'product',
         'd4d4d4d4-0000-4000-8000-0000000000d4/f0f0f0f0-0000-4000-8000-000000000005.webp',
-        'd4d4d4d4-0000-4000-8000-0000000000d4/f0f0f0f0-0000-4000-8000-000000000005-thumb.webp', 'photo-consent-2026-11');
+        'd4d4d4d4-0000-4000-8000-0000000000d4/f0f0f0f0-0000-4000-8000-000000000005-thumb.webp', 'photo-consent-2026-11', now(),
+        'uploading', null, null, null, null, null),
+       ('f0f0f0f0-0000-4000-8000-000000000006', 'd4d4d4d4-0000-4000-8000-0000000000d4', 'listing', 'c0c0c0c0-0000-4000-8000-000000000005', 'product',
+        'd4d4d4d4-0000-4000-8000-0000000000d4/f0f0f0f0-0000-4000-8000-000000000006.webp',
+        'd4d4d4d4-0000-4000-8000-0000000000d4/f0f0f0f0-0000-4000-8000-000000000006-thumb.webp', 'photo-consent-2026-11', now(),
+        'pending', 'image/webp', 50000, 1600, 1200, now());
 select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
 select pg_temp.expect_error($q$delete from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000005'$q$,
@@ -306,10 +314,25 @@ select pg_temp.expect_error($q$delete from public.listing_variants where id = 'e
   'Shop variant delete refused', '42501', 'marketplace:shop_reserved');
 select pg_temp.expect_error($q$select * from public.remove_my_media('f0f0f0f0-0000-4000-8000-000000000005')$q$,
   'Shop photo removal refused', '42501', 'marketplace:shop_reserved');
+select pg_temp.expect_error($q$select * from public.start_media_upload('product', 'listing', 'c0c0c0c0-0000-4000-8000-000000000005', 'webp', 'photo-consent-2026-11')$q$,
+  'Shop photo upload refused (QA re-check 3)', '42501', 'marketplace:shop_reserved');
+select pg_temp.expect_error($q$select public.reorder_media('listing', 'c0c0c0c0-0000-4000-8000-000000000005', 'product', array['f0f0f0f0-0000-4000-8000-000000000006']::uuid[])$q$,
+  'Shop photo reorder refused (QA re-check 3)', '42501', 'marketplace:shop_reserved');
 reset role;
 select pg_temp.check(exists (select 1 from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000005')
                      and exists (select 1 from public.listing_variants where id = 'e0e0e0e0-0000-4000-8000-000000000005'),
                      'Shop item and variant kept');
+
+-- An ordinary item with variants is deleted together with them (QA re-check 3).
+select set_config('request.jwt.claims', '{"sub":"d1d1d1d1-0000-4000-8000-0000000000d1","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+insert into public.listings (id, provider_id, category, title) values ('c0c0c0c0-0000-4000-8000-000000000007', 'a0a0a0a0-0000-4000-8000-0000000000a1', 'camping', 'MK test stove');
+insert into public.listing_variants (listing_id, label) values ('c0c0c0c0-0000-4000-8000-000000000007', 'Small'), ('c0c0c0c0-0000-4000-8000-000000000007', 'Large');
+delete from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000007';
+reset role;
+select pg_temp.check(not exists (select 1 from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000007')
+                     and not exists (select 1 from public.listing_variants where listing_id = 'c0c0c0c0-0000-4000-8000-000000000007'),
+                     'seller deleted an item with its variants');
 
 -- Deleting a variant moves the item's updated_at, not its status (security Low 1).
 alter table public.listings disable trigger listings_updated_at;
@@ -463,7 +486,7 @@ select pg_temp.expect_error($q$select * from public.admin_publish_product_media(
   'copy of another size refused', '23514', 'media:file_changed');
 reset role;
 update storage.objects set metadata = metadata || '{"size": 50000}' where bucket_id = 'media' and name = (select path from t_ids where k = 'p2');
--- eTag (security Low 2): two different MD5 values are refused; a value that is not an MD5 is not compared.
+-- eTag (security Low 2 and L-a): with an MD5 eTag on the pending copy, the public copy must carry the same.
 update storage.objects set metadata = metadata || '{"eTag": "\"0123456789abcdef0123456789abcdef\""}'
 where bucket_id = 'media-pending' and name = (select path from t_ids where k = 'p2');
 update storage.objects set metadata = metadata || '{"eTag": "\"fedcba9876543210fedcba9876543210\""}'
@@ -474,6 +497,13 @@ select pg_temp.expect_error($q$select * from public.admin_publish_product_media(
   'copy with another MD5 refused', '23514', 'media:file_changed');
 reset role;
 update storage.objects set metadata = metadata || '{"eTag": "\"fedcba9876543210-2\""}'
+where bucket_id = 'media' and name = (select path from t_ids where k = 'p2');
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$select * from public.admin_publish_product_media((select id from t_ids where k = 'p2'))$q$,
+  'public copy without the MD5 of the pending copy refused (L-a)', '23514', 'media:file_changed');
+reset role;
+update storage.objects set metadata = metadata || '{"eTag": "\"0123456789ABCDEF0123456789ABCDEF\""}'
 where bucket_id = 'media' and name = (select path from t_ids where k = 'p2');
 select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
 set local role authenticated;

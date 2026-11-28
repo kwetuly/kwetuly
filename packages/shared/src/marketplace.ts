@@ -59,6 +59,7 @@ export const marketplaceErrorCodes = [
   'photo_not_approved',
   'review_only',
   'text_length',
+  'not_ready',
 ] as const;
 export type MarketplaceErrorCode = (typeof marketplaceErrorCodes)[number] | 'generic';
 
