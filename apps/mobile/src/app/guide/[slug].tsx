@@ -17,8 +17,11 @@ import { PhotoCredits } from '@/components/sample-offer';
 import { getGuidePackages } from '@/lib/packages';
 import { ProfileLinks, ProfileWebsite } from '@/components/profile-links';
 import { getGuideLinks, profileLinksOn } from '@/lib/profile-links';
+import { PhotoGrid } from '@/components/photo-grid';
+import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
+import { useProfileMedia } from '@/lib/profile-media';
 
-import { EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, guideChecks, hasIdAndLicenceCheck, shownProfileLinks } from '@kwetuly/shared';
+import { EVENTS, GUIDE_LINK_KINDS, coverGalleryText, fillText, SWITCHED_GUIDE_LINK_KINDS, formatUsd, guideChecks, hasIdAndLicenceCheck, shownProfileLinks } from '@kwetuly/shared';
 import { track } from '@/lib/analytics';
 import { brand, colors, layout, space, textSize } from '@/theme';
 import { useType } from '@/lib/use-type';
@@ -50,6 +53,9 @@ export default function GuideScreen() {
   const linkRow = useQuery({ queryKey: ['guide-links', guide.data?.id], queryFn: () => getGuideLinks(guide.data!.id), enabled: !!guide.data });
   const linksOn = useQuery({ queryKey: ['feature', 'profile_links'], queryFn: profileLinksOn, staleTime: 5 * 60_000 });
   const [opening, setOpening] = useState(false);
+  // Cover, gallery and tabs (slice S6): null while feature.cover_gallery is off (the old screen).
+  const media = useProfileMedia('guide', guide.data?.id);
+  const [tab, setTab] = useState<'about' | 'photos' | 'reviews'>('about');
   const guideSlug = guide.data?.slug;
   useEffect(() => {
     if (guideSlug) track(EVENTS.guideViewed, { guide: guideSlug, locale });
@@ -97,6 +103,15 @@ export default function GuideScreen() {
     // "Maximum group size" under the number reads right in every language ("Groups up to" needs the number after it).
     g.max_group_size ? { value: String(g.max_group_size), label: t.groups.maxPeople } : null,
   ].filter((x): x is { value: string; label: string } => !!x);
+  const cg = coverGalleryText(locale);
+  const tabs = media
+    ? [
+        { id: 'about' as const, label: cg.tabs.about },
+        ...(media.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : []),
+        ...((reviews.data?.length ?? 0) > 0 ? [{ id: 'reviews' as const, label: cg.tabs.reviews }] : []),
+      ]
+    : [];
+  const shownTab = tabs.some((x) => x.id === tab) ? tab : 'about';
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -106,10 +121,15 @@ export default function GuideScreen() {
 
       <Animated.View entering={contentFadeIn} style={{ gap: space.lg }}>
       <Card>
-        <View style={{ flexDirection: 'row', gap: space.lg, alignItems: 'center' }}>
-          <Avatar name={g.display_name} uri={g.photo_url} size={88} />
-          <View style={{ flex: 1, gap: space.xs }}>
-            <Text accessibilityRole="header" style={type.title2}>{g.display_name}</Text>
+        <ProfileHeader
+          cover={media?.cover ?? null}
+          coverLabel={fillText(cg.coverAlt, { name: g.display_name })}
+          avatar={<Avatar name={g.display_name} uri={g.photo_url} size={88} />}
+          name={g.display_name}
+          kindLine={media ? fillText(cg.guideKind, { region: g.base_region }) : null}
+          languages={media && g.languages.length ? fillText(cg.languages, { list: g.languages.map(languageName).join(', ') }) : null}
+        >
+          <View style={{ gap: space.xs }}>
             {g.headline && <Text style={{ ...type.callout, color: colors.secondaryLabel }}>{g.headline}</Text>}
             {g.rating_count > 0 && g.rating_avg != null && (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
@@ -119,7 +139,7 @@ export default function GuideScreen() {
               </View>
             )}
           </View>
-        </View>
+        </ProfileHeader>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: layout.inlineGap }}>
           {/* "ID and licence checked" only with both current checks; one check alone shows as its own pill. */}
           {g.is_sample ? (
@@ -160,6 +180,17 @@ export default function GuideScreen() {
         <ProfileWebsite link={website} name={g.display_name} locale={locale} />
       </Card>
 
+      <SegmentedTabs label={cg.tabsLabel} tabs={tabs} value={shownTab} onChange={setTab} />
+
+      {shownTab === 'photos' && media && (
+        <Card>
+          <SectionTitle>{cg.photosTitle}</SectionTitle>
+          <PhotoGrid photos={media.gallery} name={g.display_name} />
+        </Card>
+      )}
+
+      {shownTab === 'about' && (
+      <>
       <GuideChecksCard guide={g} approved={g.verification_status === 'approved' && !g.is_sample} />
 
       {g.bio && (
@@ -193,6 +224,10 @@ export default function GuideScreen() {
         </Card>
       )}
 
+      </>
+      )}
+
+      {(shownTab === 'reviews' || (shownTab === 'about' && !tabs.some((x) => x.id === 'reviews'))) && (
       <Section title={t.reviews.title} style={{ marginTop: space.lg }}>
         {reviews.isLoading ? (
           <View accessibilityRole="progressbar" accessibilityState={{ busy: true }} style={{ gap: layout.listGap }}>
@@ -220,6 +255,7 @@ export default function GuideScreen() {
           <Text style={{ ...type.meta, color: brand.forest }}>{t.reviews.onlyAfter}</Text>
         )}
       </Section>
+      )}
       </Animated.View>
     </ScrollView>
     {!isMe && (

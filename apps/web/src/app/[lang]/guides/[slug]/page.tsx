@@ -7,7 +7,7 @@ import type { Locale } from '@/i18n/config';
 import Link from 'next/link';
 import { MessagesSquare, Video } from 'lucide-react';
 import { startConversation } from '../../messages/actions';
-import { CALL_TOPICS, EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, guideChecks, limitTexts, shownProfileLinks } from '@kwetuly/shared';
+import { CALL_TOPICS, EVENTS, coverGalleryText, fillText, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, guideChecks, limitTexts, shownProfileLinks } from '@kwetuly/shared';
 import { getGuideBySlug, getGuidePackages, listGuides, listReviews, type Guide } from '@/lib/guides';
 import { GuidePackages } from '@/components/guide-packages';
 import { getCurrentUser } from '@/lib/auth';
@@ -31,6 +31,10 @@ import { InViewNote } from '@/components/in-view-note';
 import { PhotoCredits } from '@/components/sample-offer';
 import { ProfileLinks, ProfileWebsite } from '@/components/profile-links';
 import { getGuideLinks, profileLinksOn } from '@/lib/profile-links';
+import { featureOn } from '@/lib/features';
+import { getGuideMedia, type ProfileMedia } from '@/lib/profile-media';
+import { PhotoGrid } from '@/components/photo-grid';
+import { ProfileHeader, ProfileTabs } from '@/components/profile-header';
 
 export async function generateMetadata({ params }: PageProps<'/[lang]/guides/[slug]'>): Promise<Metadata> {
   const { slug } = await params;
@@ -79,7 +83,16 @@ async function Profile({
   const { slug } = await params;
   const guide = await getGuideBySlug(slug);
   if (!guide) notFound();
-  const [status, packages, user, linkRow, linksOn] = await Promise.all([searchParams, getGuidePackages(guide.id), getCurrentUser(), getGuideLinks(guide.id), profileLinksOn()]);
+  const [status, packages, user, linkRow, linksOn, galleryOn] = await Promise.all([searchParams, getGuidePackages(guide.id), getCurrentUser(), getGuideLinks(guide.id), profileLinksOn(), featureOn('cover_gallery')]);
+  // Cover and gallery (slice S6), only while feature.cover_gallery is on.
+  const media: ProfileMedia = galleryOn ? await getGuideMedia(guide.id) : { cover: null, gallery: [] };
+  const cg = coverGalleryText(locale);
+  const tabs = !galleryOn ? [] : [
+    { id: 'about', label: cg.tabs.about },
+    ...(packages.length > 0 ? [{ id: 'packages', label: cg.tabs.trips }] : []),
+    ...(media.gallery.length > 0 ? [{ id: 'photos', label: cg.tabs.photos }] : []),
+    ...(!guide.is_sample && guide.rating_count > 0 ? [{ id: 'reviews', label: cg.tabs.reviews }] : []),
+  ];
   // The guide's own links (slice S5). Instagram, Facebook and TikTok always show; website, Google and
   // YouTube only while feature.profile_links is on. The website sits below the "Ask" box, the rest in About.
   const links = shownProfileLinks(linkRow, GUIDE_LINK_KINDS.filter((kind) => linksOn || !SWITCHED_GUIDE_LINK_KINDS.includes(kind)));
@@ -143,10 +156,14 @@ async function Profile({
     {!status.sent && <StickyCta target="contact" label={t.profile.askName.replace('{name}', guide.display_name)} track="guide_sticky_contact" />}
     <div className="mx-auto grid max-w-5xl gap-8 px-4 py-10 lg:grid-cols-[1fr_360px]">
       <div>
-        <div className="flex gap-5">
-          <GuideAvatar guide={guide} size={112} />
-          <div>
-            <h1 className="text-3xl font-bold">{guide.display_name}</h1>
+        <ProfileHeader
+          cover={media.cover}
+          coverAlt={fillText(cg.coverAlt, { name: guide.display_name })}
+          avatar={<GuideAvatar guide={guide} size={112} />}
+          name={guide.display_name}
+          kindLine={galleryOn ? fillText(cg.guideKind, { region: guide.base_region }) : null}
+          languages={galleryOn && guide.languages.length ? fillText(cg.languages, { list: guide.languages.map(languageName).join(', ') }) : null}
+        >
             {guide.headline && <p className="mt-1 text-muted">{guide.headline}</p>}
             {!guide.is_sample && (
               <a href="#reviews" className="mt-2 inline-block">
@@ -162,9 +179,11 @@ async function Profile({
                 <GuideCheckPills guide={guide} t={t} />
               </div>
             )}
-          </div>
-        </div>
+        </ProfileHeader>
 
+        <ProfileTabs label={cg.tabsLabel} tabs={tabs} />
+
+        <div id="about" className="scroll-mt-32" />
         <ul className="mt-6 flex flex-wrap gap-x-5 gap-y-1 text-sm font-medium text-muted">
           {facts.map((fact) => <li key={fact}>{fact}</li>)}
         </ul>
@@ -213,6 +232,21 @@ async function Profile({
         )}
 
         <GuidePackages packages={packages} guideName={guide.display_name} sample={guide.is_sample} t={t} locale={locale} />
+
+        {media.gallery.length > 0 && (
+          <section id="photos" className="mt-8 scroll-mt-32">
+            <h2 className="text-lg font-semibold">{cg.photosTitle}</h2>
+            <div className="mt-3">
+              <PhotoGrid
+                photos={media.gallery}
+                name={guide.display_name}
+                locale={locale}
+                signInHref={user ? null : `/${locale}/login?next=${encodeURIComponent(`/${locale}/guides/${guide.slug}#photos`)}`}
+                signInLabel={t.nav.signIn}
+              />
+            </div>
+          </section>
+        )}
 
         {guide.is_sample && <PhotoCredits urls={[guide.photo_url, ...packages.map((p) => p.photo_url)]} locale={locale} />}
 

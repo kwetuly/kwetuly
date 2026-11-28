@@ -3,11 +3,14 @@ import { ScrollView, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams, router, type Href } from 'expo-router';
 import { Image } from 'expo-image';
 import { useQuery } from '@tanstack/react-query';
-import { BUSINESS_TYPES, ORDER_TYPES, isReservableType, orderMessage, reserveText, type OrderMode } from '@kwetuly/shared';
+import { BUSINESS_TYPES, ORDER_TYPES, coverGalleryText, fillText, isReservableType, orderMessage, reserveText, type OrderMode } from '@kwetuly/shared';
 import { BusinessBadge } from '@/components/business-card';
+import { PhotoGrid } from '@/components/photo-grid';
+import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
+import { oldPhoto, useProfileMedia } from '@/lib/profile-media';
 import { GLYPHS } from '@/components/glyph';
 import { PhotoCredits, SampleOffer } from '@/components/sample-offer';
-import { Button, Card, Chip, Field, FormMessage, Muted, ScreenState, SectionTitle } from '@/components/ui';
+import { Avatar, Button, Card, Chip, Field, FormMessage, Muted, ScreenState, SectionTitle } from '@/components/ui';
 import { useProfile, useSession } from '@/lib/auth';
 import { askBusiness, getBusiness } from '@/lib/businesses';
 import { useI18n } from '@/lib/i18n';
@@ -40,9 +43,17 @@ export default function BusinessScreen() {
   const reservable = !!b && !b.is_sample && isReservableType(b.business_type);
   const entry = useQuery({ queryKey: ['reservation-entry', id], queryFn: () => reservationEntry(id), enabled: reservable });
   const needsSetup = useNeedsSetup();
+  // Cover, gallery and tabs (slice S6): null while feature.cover_gallery is off (the old screen).
+  const gallery = useProfileMedia('provider', b?.id, b?.photos ?? []);
+  const [tab, setTab] = useState<'about' | 'photos'>('about');
   if (!b) return <ScreenState screen loading={business.isLoading} error={business.error} onRetry={() => business.refetch()} empty emptyText={t.ux.notFoundTitle} />;
   const isShop = ORDER_TYPES.includes(b.business_type);
   const photos = [b.photo_url, ...b.photos].filter((p): p is string => !!p).slice(0, 7);
+  const cg = coverGalleryText(locale);
+  const tabs = gallery
+    ? [{ id: 'about' as const, label: cg.tabs.about }, ...(gallery.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : [])]
+    : [];
+  const shownTab = tabs.some((x) => x.id === tab) ? tab : 'about';
 
   async function send() {
     if (!name.trim() || !contact.trim() || !text.trim()) return setMessage({ tone: 'error', text: t.auth.error });
@@ -64,19 +75,37 @@ export default function BusinessScreen() {
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" style={{ backgroundColor: colors.background }} contentContainerStyle={{ padding: layout.screenX, gap: space.lg, paddingBottom: space.huge }}>
       <Stack.Title>{b.business_name}</Stack.Title>
+      {gallery ? (
+        <>
+          <ProfileHeader
+            cover={gallery.cover ?? (b.photo_url ? oldPhoto(b.photo_url) : null)}
+            coverLabel={fillText(cg.coverAlt, { name: b.business_name })}
+            avatar={<Avatar name={b.business_name} size={72} />}
+            name={b.business_name}
+            kindLine={BUSINESS_TYPES.find((x) => x.id === b.business_type)?.[locale]}
+          >
+            <Muted>{[b.location, b.base_region].filter(Boolean).join(', ')}</Muted>
+          </ProfileHeader>
+          <SegmentedTabs label={cg.tabsLabel} tabs={tabs} value={shownTab} onChange={setTab} />
+          {shownTab === 'photos' && <PhotoGrid photos={gallery.gallery} name={b.business_name} />}
+        </>
+      ) : (
       <View style={{ gap: space.xs }}>
         <Text style={{ ...type.label, color: brand.link }}>{BUSINESS_TYPES.find((x) => x.id === b.business_type)?.[locale]}</Text>
         <Text accessibilityRole="header" style={type.title2}>{b.business_name}</Text>
         <Muted>{[b.location, b.base_region].filter(Boolean).join(', ')}</Muted>
       </View>
-      {photos.length > 0 && (
+      )}
+      {shownTab === 'about' && (
+      <>
+      {!gallery && photos.length > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -layout.screenX }} contentContainerStyle={{ gap: space.sm, paddingHorizontal: layout.screenX }}>
           {photos.map((src) => (
             <Image key={src} source={{ uri: src }} style={{ backgroundColor: colors.fill, width: media.hero, height: media.cardPhoto, borderRadius: radius.media }} contentFit="cover" accessibilityLabel={b.business_name} />
           ))}
         </ScrollView>
       )}
-      {b.is_sample && <PhotoCredits urls={photos} />}
+      {b.is_sample && <PhotoCredits urls={gallery ? [b.photo_url, ...gallery.gallery.map((p) => p.url)] : photos} />}
       <BusinessBadge business={b} full />
       {b.has_referral_agreement && <Muted>{bt.commissionNote}</Muted>}
       {reservable && (entry.data === 'open' || entry.data === 'soon') && (
@@ -99,6 +128,8 @@ export default function BusinessScreen() {
       {b.website && <Button title={bt.website} variant="outline" size="md" icon={GLYPHS.globe} onPress={() => openExternal(b.website, { inApp: true })} />}
       {/* Sample businesses only (security finding F1). */}
       {b.is_sample && <SampleOffer providerId={b.id} />}
+      </>
+      )}
 
       <Card>
         <SectionTitle>{(isShop ? bt.orderTitle : bt.askTitle).replace('{name}', b.business_name)}</SectionTitle>

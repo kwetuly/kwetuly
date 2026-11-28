@@ -3,7 +3,7 @@ import Image from 'next/image';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { ExternalLink, MapPin } from 'lucide-react';
-import { BUSINESS_TYPES, ORDER_TYPES, USER_LINK_REL, limitTexts, normaliseWebsite } from '@kwetuly/shared';
+import { BUSINESS_TYPES, ORDER_TYPES, USER_LINK_REL, coverGalleryText, fillText, limitTexts, normaliseWebsite } from '@kwetuly/shared';
 import { pageMeta } from '@/lib/seo';
 import { getDictionary, getLocale, type Dictionary } from '@/i18n/dictionaries';
 import type { Locale } from '@/i18n/config';
@@ -15,6 +15,11 @@ import { PrefillContact } from '@/components/prefill-contact';
 import { SubmitButton } from '@/components/submit-button';
 import { PhotoCredits, SampleOffer } from '@/components/sample-offer';
 import { ReserveEntry } from './reserve-entry';
+import { featureOn } from '@/lib/features';
+import { getCurrentUser } from '@/lib/auth';
+import { getBusinessMedia } from '@/lib/profile-media';
+import { PhotoGrid } from '@/components/photo-grid';
+import { ProfileHeader, ProfileTabs } from '@/components/profile-header';
 
 export async function generateMetadata({ params }: PageProps<'/[lang]/businesses/[id]'>): Promise<Metadata> {
   const { id } = await params;
@@ -51,23 +56,56 @@ async function Content({ params, searchParams, t, locale }: PageProps<'/[lang]/b
   const website = business.website ? normaliseWebsite(business.website) : null;
   const isShop = ORDER_TYPES.includes(business.business_type);
   const photos = [business.photo_url, ...business.photos].filter((p): p is string => !!p).slice(0, 7);
+  // Cover and gallery (slice S6) while feature.cover_gallery is on; otherwise the old photo row. The
+  // cover is the business's cover photo, or its main photo until it has one.
+  const galleryOn = await featureOn('cover_gallery');
+  const [media, user] = galleryOn ? await Promise.all([getBusinessMedia(business.id, business.photos), getCurrentUser()]) : [null, null];
+  const cover = media ? (media.cover ?? (business.photo_url ? { id: null, url: business.photo_url, thumbUrl: business.photo_url, width: null, height: null, placeholder: null } : null)) : null;
+  const cg = coverGalleryText(locale);
+  const kindLine = BUSINESS_TYPES.find((b) => b.id === business.business_type)?.[locale];
+  const place = [business.location, business.base_region].filter(Boolean).join(', ');
+  const tabs = media ? [{ id: 'about', label: cg.tabs.about }, ...(media.gallery.length ? [{ id: 'photos', label: cg.tabs.photos }] : [])] : [];
+  const creditUrls = media ? [business.photo_url, ...media.gallery.map((p) => p.url)] : photos;
 
   return (
     <div className="mx-auto grid max-w-5xl gap-8 px-4 py-10 lg:grid-cols-[1fr_360px]">
       <div>
-        <p className="text-sm font-semibold text-leaf-dark">{BUSINESS_TYPES.find((b) => b.id === business.business_type)?.[locale]}</p>
-        <h1 className="mt-1 text-3xl font-bold">{business.business_name}</h1>
-        <p className="mt-2 flex items-center gap-1 text-muted">
-          <MapPin className="size-4" aria-hidden /> {[business.location, business.base_region].filter(Boolean).join(', ')}
-        </p>
-        {photos.length > 0 && (
-          <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {photos.map((src, i) => (
-              <Image key={src} src={src} alt="" width={400} height={300} className={`h-40 w-full rounded-[5px] object-cover ${i === 0 ? 'col-span-2 h-64 sm:col-span-3' : ''}`} />
-            ))}
-          </div>
+        {media ? (
+          <>
+            <ProfileHeader
+              cover={cover}
+              coverAlt={fillText(cg.coverAlt, { name: business.business_name })}
+              avatar={
+                <div className="flex size-20 items-center justify-center rounded-[5px] bg-sand text-3xl font-bold text-leaf-dark" aria-hidden>
+                  {business.business_name.charAt(0)}
+                </div>
+              }
+              name={business.business_name}
+              kindLine={kindLine}
+            >
+              <p className="mt-1 flex items-center gap-1 text-sm text-muted">
+                <MapPin className="size-4" aria-hidden /> {place}
+              </p>
+            </ProfileHeader>
+            <ProfileTabs label={cg.tabsLabel} tabs={tabs} />
+            <div id="about" className="scroll-mt-32" />
+          </>
+        ) : (
+          <>
+            <p className="text-sm font-semibold text-leaf-dark">{kindLine}</p>
+            <h1 className="mt-1 text-3xl font-bold">{business.business_name}</h1>
+            <p className="mt-2 flex items-center gap-1 text-muted">
+              <MapPin className="size-4" aria-hidden /> {place}
+            </p>
+            {photos.length > 0 && (
+              <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {photos.map((src, i) => (
+                  <Image key={src} src={src} alt="" width={400} height={300} className={`h-40 w-full rounded-[5px] object-cover ${i === 0 ? 'col-span-2 h-64 sm:col-span-3' : ''}`} />
+                ))}
+              </div>
+            )}
+          </>
         )}
-        {business.is_sample && <PhotoCredits urls={photos} locale={locale} />}
         <div className="mt-6">
           <BusinessBadge business={business} t={t} locale={locale} today={now.toISOString().slice(0, 10)} full />
         </div>
@@ -87,6 +125,21 @@ async function Content({ params, searchParams, t, locale }: PageProps<'/[lang]/b
             <SampleOffer providerId={business.id} sampleLabel={t.extras.sampleBadge} locale={locale} />
           </Suspense>
         )}
+        {media && media.gallery.length > 0 && (
+          <section id="photos" className="mt-8 scroll-mt-32">
+            <h2 className="text-lg font-semibold">{cg.photosTitle}</h2>
+            <div className="mt-3">
+              <PhotoGrid
+                photos={media.gallery}
+                name={business.business_name}
+                locale={locale}
+                signInHref={user ? null : `/${locale}/login?next=${encodeURIComponent(`/${locale}/businesses/${business.id}#photos`)}`}
+                signInLabel={t.nav.signIn}
+              />
+            </div>
+          </section>
+        )}
+        {business.is_sample && <PhotoCredits urls={creditUrls} locale={locale} />}
       </div>
 
       <aside id="ask" className="card h-fit scroll-mt-28">
