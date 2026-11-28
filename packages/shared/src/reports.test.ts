@@ -43,6 +43,7 @@ describe('content reports', () => {
       const t = coverGalleryText(locale);
       for (const reason of reportReasons) expect(t.reasons[reason]).toBeTruthy();
       expect(t.showAll).toContain('{n}');
+      expect(t.anonymous && t.oldPhotoNote && t.contactUs).toBeTruthy();
     }
   });
 

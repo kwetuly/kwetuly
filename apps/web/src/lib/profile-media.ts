@@ -5,8 +5,14 @@ import { MEDIA_COLUMNS, mediaPublicUrl, type MediaItem } from '@kwetuly/shared';
 
 // Cover and gallery photos on public guide and business pages (slice S6). Public data, no session:
 // row level security returns only shown photos ('live' or 'checked') of approved guides and
-// businesses, never removed ones. Cached for everyone under the 'media' tag; the admin photo
-// actions refresh it, so a removed photo leaves the page at once.
+// businesses, never removed ones. Cached for everyone under the 'media' tag. The admin photo actions
+// and an owner's "Remove" clear the tag (updateTag), so the page stops listing a removed photo at
+// once; the file itself is deleted, and copies kept by browsers and the CDN expire within the hour
+// (cache 'max-age=3600', next/image minimumCacheTTL 3600).
+//
+// Old business photos (providers.photos) are shown after the media photos. The database keeps that
+// list clean: a copied photo leaves it, a removed or hidden one leaves it and is blocked, and owners
+// can only add their own uploads (20261203000100_copy_provider_photos.sql).
 
 export const MEDIA_CACHE_TAG = 'media';
 
@@ -40,7 +46,7 @@ const shown = (m: MediaItem): ShownPhoto => {
   };
 };
 
-const old = (url: string): ShownPhoto => ({ id: null, url, thumbUrl: url, width: null, height: null, placeholder: null });
+export const oldPhoto = (url: string): ShownPhoto => ({ id: null, url, thumbUrl: url, width: null, height: null, placeholder: null });
 
 async function loadMedia(kind: 'guide' | 'provider', id: string): Promise<ProfileMedia> {
   'use cache';
@@ -56,7 +62,7 @@ async function loadMedia(kind: 'guide' | 'provider', id: string): Promise<Profil
     .in('state', ['live', 'checked'])
     .order('sort')
     .limit(20);
-  // Throwing keeps a failed read out of the cache; the caller shows the page without photos.
+  // Throwing keeps a failed read out of the cache (fail closed); the caller shows no media photos.
   if (error) throw new Error('photos could not be read');
   const rows = (data ?? []) as MediaItem[];
   const cover = rows.find((m) => m.field === 'cover');
@@ -64,33 +70,18 @@ async function loadMedia(kind: 'guide' | 'provider', id: string): Promise<Profil
   return { cover: cover ? shown(cover) : null, gallery };
 }
 
-/** Old business photos (providers.photos) not copied into `media` yet. Before the copy migration
- *  runs the function does not exist, and every old photo is shown. */
-async function loadOldPhotos(providerId: string, fallback: string[]): Promise<string[]> {
-  'use cache';
-  cacheTag(MEDIA_CACHE_TAG, `media:provider:${providerId}`);
-  cacheLife('minutes');
-  const { data, error } = await publicClient().rpc('provider_photos_not_copied', { p_provider: providerId });
-  if (error || !Array.isArray(data)) return fallback;
-  return data as string[];
-}
-
-export async function getGuideMedia(guideId: string): Promise<ProfileMedia> {
+async function safeLoad(kind: 'guide' | 'provider', id: string): Promise<ProfileMedia> {
   try {
-    return await loadMedia('guide', guideId);
+    return await loadMedia(kind, id);
   } catch {
     return { cover: null, gallery: [] };
   }
 }
 
-/** A business: its media photos first, then old photos not copied yet (at most 12 in all). */
+export const getGuideMedia = (guideId: string) => safeLoad('guide', guideId);
+
+/** A business: its media photos first, then its old photos (at most 12 in all). */
 export async function getBusinessMedia(providerId: string, oldPhotos: string[]): Promise<ProfileMedia> {
-  let media: ProfileMedia = { cover: null, gallery: [] };
-  try {
-    media = await loadMedia('provider', providerId);
-  } catch {
-    // shown without media photos
-  }
-  const rest = oldPhotos.length ? await loadOldPhotos(providerId, oldPhotos) : [];
-  return { cover: media.cover, gallery: [...media.gallery, ...rest.map(old)].slice(0, 12) };
+  const media = await safeLoad('provider', providerId);
+  return { cover: media.cover, gallery: [...media.gallery, ...oldPhotos.map(oldPhoto)].slice(0, 12) };
 }

@@ -5,7 +5,7 @@ import { Image } from 'expo-image';
 import { useQuery } from '@tanstack/react-query';
 import { BUSINESS_TYPES, ORDER_TYPES, coverGalleryText, fillText, isReservableType, orderMessage, reserveText, type OrderMode } from '@kwetuly/shared';
 import { BusinessBadge } from '@/components/business-card';
-import { PhotoGrid } from '@/components/photo-grid';
+import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
 import { oldPhoto, useProfileMedia } from '@/lib/profile-media';
 import { GLYPHS } from '@/components/glyph';
@@ -43,14 +43,17 @@ export default function BusinessScreen() {
   const reservable = !!b && !b.is_sample && isReservableType(b.business_type);
   const entry = useQuery({ queryKey: ['reservation-entry', id], queryFn: () => reservationEntry(id), enabled: reservable });
   const needsSetup = useNeedsSetup();
-  // Cover, gallery and tabs (slice S6): null while feature.cover_gallery is off (the old screen).
-  const gallery = useProfileMedia('provider', b?.id, b?.photos ?? []);
+  // Cover, gallery and tabs (slice S6) while feature.cover_gallery is on. The photos are read with either
+  // look, so a photo copied into `media` still shows (and a removed one never does) when it is off.
+  const { on: galleryOn, media: gallery } = useProfileMedia('provider', b?.id, b?.photos ?? []);
   const [tab, setTab] = useState<'about' | 'photos'>('about');
   if (!b) return <ScreenState screen loading={business.isLoading} error={business.error} onRetry={() => business.refetch()} empty emptyText={t.ux.notFoundTitle} />;
   const isShop = ORDER_TYPES.includes(b.business_type);
-  const photos = [b.photo_url, ...b.photos].filter((p): p is string => !!p).slice(0, 7);
+  // Old look: the main photo, then the gallery, as before.
+  const photos = [b.photo_url, ...gallery.gallery.map((p) => p.url)].filter((p): p is string => !!p).slice(0, 7);
+  const cover = gallery.cover ?? (b.photo_url ? oldPhoto(b.photo_url) : null);
   const cg = coverGalleryText(locale);
-  const tabs = gallery
+  const tabs = galleryOn
     ? [{ id: 'about' as const, label: cg.tabs.about }, ...(gallery.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : [])]
     : [];
   const shownTab = tabs.some((x) => x.id === tab) ? tab : 'about';
@@ -75,11 +78,10 @@ export default function BusinessScreen() {
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" style={{ backgroundColor: colors.background }} contentContainerStyle={{ padding: layout.screenX, gap: space.lg, paddingBottom: space.huge }}>
       <Stack.Title>{b.business_name}</Stack.Title>
-      {gallery ? (
+      {galleryOn ? (
         <>
           <ProfileHeader
-            cover={gallery.cover ?? (b.photo_url ? oldPhoto(b.photo_url) : null)}
-            coverLabel={fillText(cg.coverAlt, { name: b.business_name })}
+            cover={cover ? <CoverPhoto cover={cover} label={fillText(cg.coverAlt, { name: b.business_name })} name={b.business_name} /> : null}
             avatar={<Avatar name={b.business_name} size={72} />}
             name={b.business_name}
             kindLine={BUSINESS_TYPES.find((x) => x.id === b.business_type)?.[locale]}
@@ -98,14 +100,14 @@ export default function BusinessScreen() {
       )}
       {shownTab === 'about' && (
       <>
-      {!gallery && photos.length > 0 && (
+      {!galleryOn && photos.length > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -layout.screenX }} contentContainerStyle={{ gap: space.sm, paddingHorizontal: layout.screenX }}>
           {photos.map((src) => (
             <Image key={src} source={{ uri: src }} style={{ backgroundColor: colors.fill, width: media.hero, height: media.cardPhoto, borderRadius: radius.media }} contentFit="cover" accessibilityLabel={b.business_name} />
           ))}
         </ScrollView>
       )}
-      {b.is_sample && <PhotoCredits urls={gallery ? [b.photo_url, ...gallery.gallery.map((p) => p.url)] : photos} />}
+      {b.is_sample && <PhotoCredits urls={galleryOn ? [b.photo_url, ...gallery.gallery.map((p) => p.url)] : photos} />}
       <BusinessBadge business={b} full />
       {b.has_referral_agreement && <Muted>{bt.commissionNote}</Muted>}
       {reservable && (entry.data === 'open' || entry.data === 'soon') && (

@@ -22,6 +22,9 @@ type Text = {
   report: string;
   reportTitle: string;
   reportIntro: string;
+  anonymous: string;
+  oldPhotoNote: string;
+  contactUs: string;
   reasonLabel: string;
   reasons: Record<ReportReason, string>;
   noteLabel: string;
@@ -49,6 +52,9 @@ const en: Text = {
   report: 'Report',
   reportTitle: 'Report this photo',
   reportIntro: 'Thank you for telling us. A person at Kwetuly looks at every report.',
+  anonymous: 'The owner is not told who reported it.',
+  oldPhotoNote: 'This photo is from the old business page and cannot be reported here. Please write to us about it.',
+  contactUs: 'Write to Kwetuly',
   reasonLabel: 'What is wrong with this photo?',
   reasons: {
     privacy: 'It shows someone without their agreement, or private details',
@@ -93,6 +99,9 @@ const TEXT: Record<Locale, Text> = {
     report: 'Ripoti',
     reportTitle: 'Ripoti picha hii',
     reportIntro: 'Asante kwa kutuambia. Mtu wa Kwetuly huangalia kila ripoti.',
+    anonymous: 'Mmiliki haambiwi nani aliyeripoti.',
+    oldPhotoNote: 'Picha hii ni ya ukurasa wa zamani wa biashara na haiwezi kuripotiwa hapa. Tafadhali tuandikie kuihusu.',
+    contactUs: 'Iandikie Kwetuly',
     reasonLabel: 'Picha hii ina tatizo gani?',
     reasons: {
       privacy: 'Inamwonyesha mtu bila ridhaa yake, au taarifa binafsi',
@@ -134,6 +143,9 @@ const TEXT: Record<Locale, Text> = {
     report: 'Signaler',
     reportTitle: 'Signaler cette photo',
     reportIntro: 'Merci de nous prévenir. Une personne de Kwetuly examine chaque signalement.',
+    anonymous: 'Le propriétaire ne sait pas qui a fait le signalement.',
+    oldPhotoNote: 'Cette photo vient de l’ancienne page de l’établissement et ne peut pas être signalée ici. Écrivez-nous à son sujet.',
+    contactUs: 'Écrire à Kwetuly',
     reasonLabel: 'Quel est le problème avec cette photo ?',
     reasons: {
       privacy: 'Elle montre quelqu’un sans son accord, ou des informations privées',
@@ -175,6 +187,9 @@ const TEXT: Record<Locale, Text> = {
     report: 'Segnala',
     reportTitle: 'Segnala questa foto',
     reportIntro: 'Grazie per avercelo detto. Una persona di Kwetuly guarda ogni segnalazione.',
+    anonymous: 'Il proprietario non sa chi ha fatto la segnalazione.',
+    oldPhotoNote: 'Questa foto viene dalla vecchia pagina dell’attività e non si può segnalare qui. Scrivici per segnalarla.',
+    contactUs: 'Scrivi a Kwetuly',
     reasonLabel: 'Che problema ha questa foto?',
     reasons: {
       privacy: 'Mostra qualcuno senza il suo consenso, o dati privati',
@@ -216,6 +231,9 @@ const TEXT: Record<Locale, Text> = {
     report: 'Melden',
     reportTitle: 'Dieses Foto melden',
     reportIntro: 'Danke für Ihren Hinweis. Ein Mensch bei Kwetuly sieht sich jede Meldung an.',
+    anonymous: 'Der Inhaber erfährt nicht, wer es gemeldet hat.',
+    oldPhotoNote: 'Dieses Foto stammt von der alten Seite des Betriebs und kann hier nicht gemeldet werden. Bitte schreiben Sie uns dazu.',
+    contactUs: 'Kwetuly schreiben',
     reasonLabel: 'Was stimmt mit diesem Foto nicht?',
     reasons: {
       privacy: 'Es zeigt jemanden ohne Zustimmung oder private Angaben',
@@ -257,6 +275,9 @@ const TEXT: Record<Locale, Text> = {
     report: 'Zgłoś',
     reportTitle: 'Zgłoś to zdjęcie',
     reportIntro: 'Dziękujemy za informację. Osoba z Kwetuly sprawdza każde zgłoszenie.',
+    anonymous: 'Właściciel nie dowie się, kto to zgłosił.',
+    oldPhotoNote: 'To zdjęcie pochodzi ze starej strony firmy i nie można go tu zgłosić. Napisz do nas w tej sprawie.',
+    contactUs: 'Napisz do Kwetuly',
     reasonLabel: 'Co jest nie tak z tym zdjęciem?',
     reasons: {
       privacy: 'Pokazuje kogoś bez zgody albo prywatne dane',
@@ -298,6 +319,9 @@ const TEXT: Record<Locale, Text> = {
     report: '举报',
     reportTitle: '举报这张照片',
     reportIntro: '感谢告知。Kwetuly 的工作人员会查看每一条举报。',
+    anonymous: '所有者不会知道是谁举报的。',
+    oldPhotoNote: '这张照片来自旧的商家页面，无法在此举报。请写信告诉我们。',
+    contactUs: '联系 Kwetuly',
     reasonLabel: '这张照片有什么问题？',
     reasons: {
       privacy: '未经同意拍摄他人，或包含个人信息',

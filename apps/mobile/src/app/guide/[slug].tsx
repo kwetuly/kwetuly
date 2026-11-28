@@ -17,7 +17,7 @@ import { PhotoCredits } from '@/components/sample-offer';
 import { getGuidePackages } from '@/lib/packages';
 import { ProfileLinks, ProfileWebsite } from '@/components/profile-links';
 import { getGuideLinks, profileLinksOn } from '@/lib/profile-links';
-import { PhotoGrid } from '@/components/photo-grid';
+import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
 import { useProfileMedia } from '@/lib/profile-media';
 
@@ -53,8 +53,8 @@ export default function GuideScreen() {
   const linkRow = useQuery({ queryKey: ['guide-links', guide.data?.id], queryFn: () => getGuideLinks(guide.data!.id), enabled: !!guide.data });
   const linksOn = useQuery({ queryKey: ['feature', 'profile_links'], queryFn: profileLinksOn, staleTime: 5 * 60_000 });
   const [opening, setOpening] = useState(false);
-  // Cover, gallery and tabs (slice S6): null while feature.cover_gallery is off (the old screen).
-  const media = useProfileMedia('guide', guide.data?.id);
+  // Cover, gallery and tabs (slice S6) while feature.cover_gallery is on; otherwise the old screen.
+  const { on: galleryOn, media } = useProfileMedia('guide', guide.data?.id);
   const [tab, setTab] = useState<'about' | 'photos' | 'reviews'>('about');
   const guideSlug = guide.data?.slug;
   useEffect(() => {
@@ -104,7 +104,7 @@ export default function GuideScreen() {
     g.max_group_size ? { value: String(g.max_group_size), label: t.groups.maxPeople } : null,
   ].filter((x): x is { value: string; label: string } => !!x);
   const cg = coverGalleryText(locale);
-  const tabs = media
+  const tabs = galleryOn
     ? [
         { id: 'about' as const, label: cg.tabs.about },
         ...(media.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : []),
@@ -122,12 +122,11 @@ export default function GuideScreen() {
       <Animated.View entering={contentFadeIn} style={{ gap: space.lg }}>
       <Card>
         <ProfileHeader
-          cover={media?.cover ?? null}
-          coverLabel={fillText(cg.coverAlt, { name: g.display_name })}
+          cover={media.cover ? <CoverPhoto cover={media.cover} label={fillText(cg.coverAlt, { name: g.display_name })} name={g.display_name} /> : null}
           avatar={<Avatar name={g.display_name} uri={g.photo_url} size={88} />}
           name={g.display_name}
-          kindLine={media ? fillText(cg.guideKind, { region: g.base_region }) : null}
-          languages={media && g.languages.length ? fillText(cg.languages, { list: g.languages.map(languageName).join(', ') }) : null}
+          kindLine={galleryOn ? fillText(cg.guideKind, { region: g.base_region }) : null}
+          languages={galleryOn && g.languages.length ? fillText(cg.languages, { list: g.languages.map(languageName).join(', ') }) : null}
         >
           <View style={{ gap: space.xs }}>
             {g.headline && <Text style={{ ...type.callout, color: colors.secondaryLabel }}>{g.headline}</Text>}
@@ -182,7 +181,7 @@ export default function GuideScreen() {
 
       <SegmentedTabs label={cg.tabsLabel} tabs={tabs} value={shownTab} onChange={setTab} />
 
-      {shownTab === 'photos' && media && (
+      {shownTab === 'photos' && (
         <Card>
           <SectionTitle>{cg.photosTitle}</SectionTitle>
           <PhotoGrid photos={media.gallery} name={g.display_name} />

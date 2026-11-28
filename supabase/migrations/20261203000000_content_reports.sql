@@ -78,7 +78,8 @@ as $$
                        from public.media m where m.id = p_id)
     when 'listing' then (select l.is_published and p.verification_status = 'approved'
                          from public.listings l join public.providers p on p.id = l.provider_id where l.id = p_id)
-    when 'review' then (select not r.hidden from public.guide_reviews r where r.id = p_id)
+    when 'review' then (select not r.hidden and g.verification_status = 'approved'
+                        from public.guide_reviews r join public.guides g on g.id = r.guide_id where r.id = p_id)
     when 'profile' then exists (select 1 from public.guides g where g.id = p_id and g.verification_status = 'approved')
                      or exists (select 1 from public.providers p where p.id = p_id and p.verification_status = 'approved')
     -- 'crew' and 'team': S16 adds the tables and the lookups here.

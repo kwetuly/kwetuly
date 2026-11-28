@@ -33,7 +33,7 @@ import { ProfileLinks, ProfileWebsite } from '@/components/profile-links';
 import { getGuideLinks, profileLinksOn } from '@/lib/profile-links';
 import { featureOn } from '@/lib/features';
 import { getGuideMedia, type ProfileMedia } from '@/lib/profile-media';
-import { PhotoGrid } from '@/components/photo-grid';
+import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, ProfileTabs } from '@/components/profile-header';
 
 export async function generateMetadata({ params }: PageProps<'/[lang]/guides/[slug]'>): Promise<Metadata> {
@@ -87,6 +87,13 @@ async function Profile({
   // Cover and gallery (slice S6), only while feature.cover_gallery is on.
   const media: ProfileMedia = galleryOn ? await getGuideMedia(guide.id) : { cover: null, gallery: [] };
   const cg = coverGalleryText(locale);
+  const photoProps = {
+    name: guide.display_name,
+    locale,
+    signInHref: user ? null : `/${locale}/login?next=${encodeURIComponent(`/${locale}/guides/${guide.slug}#photos`)}`,
+    signInLabel: t.nav.signIn,
+    contactHref: `/${locale}/contact`,
+  };
   const tabs = !galleryOn ? [] : [
     { id: 'about', label: cg.tabs.about },
     ...(packages.length > 0 ? [{ id: 'packages', label: cg.tabs.trips }] : []),
@@ -157,8 +164,7 @@ async function Profile({
     <div className="mx-auto grid max-w-5xl gap-8 px-4 py-10 lg:grid-cols-[1fr_360px]">
       <div>
         <ProfileHeader
-          cover={media.cover}
-          coverAlt={fillText(cg.coverAlt, { name: guide.display_name })}
+          cover={media.cover ? <CoverPhoto cover={media.cover} alt={fillText(cg.coverAlt, { name: guide.display_name })} {...photoProps} /> : null}
           avatar={<GuideAvatar guide={guide} size={112} />}
           name={guide.display_name}
           kindLine={galleryOn ? fillText(cg.guideKind, { region: guide.base_region }) : null}
@@ -237,13 +243,7 @@ async function Profile({
           <section id="photos" className="mt-8 scroll-mt-32">
             <h2 className="text-lg font-semibold">{cg.photosTitle}</h2>
             <div className="mt-3">
-              <PhotoGrid
-                photos={media.gallery}
-                name={guide.display_name}
-                locale={locale}
-                signInHref={user ? null : `/${locale}/login?next=${encodeURIComponent(`/${locale}/guides/${guide.slug}#photos`)}`}
-                signInLabel={t.nav.signIn}
-              />
+              <PhotoGrid photos={media.gallery} {...photoProps} />
             </div>
           </section>
         )}

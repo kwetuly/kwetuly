@@ -9,7 +9,8 @@ import { requireAdmin } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
 import { SubmitButton } from '@/components/submit-button';
 import { AdminMenu } from '../admin-menu';
-import { copyOldBusinessPhotos, decidePhoto, resolveReport } from './actions';
+import { ConfirmSubmitButton } from '@/components/confirm-submit-button';
+import { copyOldBusinessPhotos, decidePhoto, hideOldPhoto, resolveReport, retryOldPhoto } from './actions';
 
 export const metadata: Metadata = { title: 'Admin: photos', robots: { index: false } };
 
@@ -18,6 +19,7 @@ type Report = {
   photo_path: string | null; photo_thumb_path: string | null; photo_state: MediaState | null;
   photo_subject_kind: 'guide' | 'provider' | 'listing' | null; photo_subject_id: string | null; open_reports_on_subject: number;
 };
+type OldLine = { id: string; provider_id: string; business_name: string; source_url: string; object_name: string | null; reason: string | null; tries: number };
 type Photo = { id: string; subject_kind: 'guide' | 'provider' | 'listing'; subject_id: string; field: string; path: string; thumb_path: string; created_at: string; consent_version: string | null };
 
 const REASONS: Record<string, string> = {
@@ -28,6 +30,19 @@ const REASONS: Record<string, string> = {
   unsafe: 'Dangerous or against the law',
   spam: 'Advertising or spam',
   other: 'Something else',
+};
+
+const SKIP_REASONS: Record<string, string> = {
+  not_our_storage: 'not a photo uploaded here (link elsewhere)',
+  download_failed: 'could not be downloaded',
+  file_type: 'not a JPEG or WebP photo',
+  too_big: 'over 2 MB',
+  bad_size: 'over 4000 pixels',
+  thumb_too_big: 'over 300 KB, the owner should upload it again',
+  too_many: 'the gallery already has 12 photos',
+  owner_gone: 'the owner account is gone',
+  write_failed: 'could not be saved',
+  blocked: 'removed before',
 };
 
 // Cover and gallery photos are shown at once and checked here afterwards (slice S6): open reports
@@ -56,11 +71,13 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
   if (user.role !== 'admin') redirect(`/${locale}`);
   const status = await searchParams;
   const supabase = await createClient();
-  const [reports, photos, copy] = await Promise.all([
+  const [reports, photos, copy, oldLines] = await Promise.all([
     supabase.rpc('admin_reports', { p_status: 'open', p_limit: 100 }),
     supabase.rpc('admin_media_list', { p_state: 'live', p_limit: 100 }),
-    supabase.rpc('admin_provider_photo_copy_status').maybeSingle<{ waiting: number; copied: number; skipped: number }>(),
+    supabase.rpc('admin_provider_photo_copy_status').maybeSingle<{ waiting: number; copied: number; skipped: number; hidden: number }>(),
+    supabase.rpc('admin_provider_photo_lines', { p_state: 'skipped', p_limit: 100 }),
   ]);
+  const skipped = (oldLines.data ?? []) as unknown as OldLine[];
   const reportRows = (reports.data ?? []) as unknown as Report[];
   const shownPhotos = ((photos.data ?? []) as unknown as Photo[]).filter((p) => p.subject_kind !== 'listing');
   const base = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -85,7 +102,13 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
 
   return (
     <>
-      {status.error && <p className="mt-4 rounded-[5px] bg-red-50 p-3 text-sm text-red-800">That did not work ({String(status.error)}). Please try again.</p>}
+      {status.error && (
+        <p className="mt-4 rounded-[5px] bg-red-50 p-3 text-sm text-red-800">
+          {status.error === 'report_after_remove'
+            ? 'The photo was removed, but the report could not be closed. Please close it below.'
+            : `That did not work (${String(status.error)}). Please try again.`}
+        </p>
+      )}
       {status.done && <p className="mt-4 rounded-[5px] bg-mint p-3 text-sm font-semibold text-forest">Done.</p>}
 
       <section className="mt-8">
@@ -116,7 +139,7 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
                         <input type="hidden" name="media_id" value={r.subject_id} />
                         <input type="hidden" name="report_id" value={r.id} />
                         <input type="hidden" name="decision" value="removed" />
-                        <SubmitButton className="btn px-3 py-1.5 text-sm">Remove photo</SubmitButton>
+                        <ConfirmSubmitButton className="btn px-3 py-1.5 text-sm" confirmText="Remove this photo for good? Its files are deleted and it cannot be brought back.">Remove photo</ConfirmSubmitButton>
                       </form>
                     )}
                     <form action={resolveReport}>
@@ -134,7 +157,7 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
       </section>
 
       <section className="mt-10">
-        <h2 className="text-xl font-bold">Not checked yet ({shownPhotos.length})</h2>
+        <h2 className="text-xl font-bold">Not checked yet ({shownPhotos.length}{shownPhotos.length >= 100 ? ', first 100' : ''})</h2>
         {photos.error && <p className="mt-2 text-sm text-red-800">Photos could not be read.</p>}
         {shownPhotos.length === 0 && !photos.error && <p className="mt-2 text-muted">Every shown photo is checked.</p>}
         <ul className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -143,11 +166,11 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
             return (
               <li key={p.id} className="overflow-hidden rounded-[5px] border border-line bg-white">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={mediaPublicUrl(base, p.thumb_path)} alt={`${p.field} photo`} className="h-44 w-full object-cover" loading="lazy" />
+                <img src={mediaPublicUrl(base, p.thumb_path)} alt={p.field === 'avatar' ? 'Profile photo' : p.field === 'cover' ? 'Cover photo' : 'Gallery photo'} className="h-44 w-full object-cover" loading="lazy" />
                 <div className="p-3 text-sm">
                   <p className="font-semibold">{s.href ? <Link href={s.href} className="underline">{s.name}</Link> : s.name}</p>
                   <p className="text-muted">
-                    {p.field === 'cover' ? 'Cover photo' : 'Gallery'} · {new Date(p.created_at).toLocaleString('en-GB')}
+                    {p.field === 'cover' ? 'Cover photo' : p.field === 'avatar' ? 'Profile photo' : 'Gallery'} · {new Date(p.created_at).toLocaleString('en-GB')}
                     {p.consent_version?.startsWith('import-') && ' · copied from the old business photos'}
                   </p>
                   <div className="mt-2 flex gap-2">
@@ -161,7 +184,7 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
                       <input type="hidden" name="locale" value={locale} />
                       <input type="hidden" name="media_id" value={p.id} />
                       <input type="hidden" name="decision" value="removed" />
-                      <SubmitButton className="btn-outline px-3 py-1.5 text-sm">Remove</SubmitButton>
+                      <ConfirmSubmitButton className="btn-outline px-3 py-1.5 text-sm" confirmText="Remove this photo for good? Its files are deleted and it cannot be brought back.">Remove</ConfirmSubmitButton>
                     </form>
                   </div>
                 </div>
@@ -178,14 +201,41 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
         ) : (
           <>
             <p className="mt-1 text-sm text-muted">
-              Waiting {copy.data.waiting} · copied {copy.data.copied} · skipped {copy.data.skipped}. Each run copies up to 10 photos from the
-              old business photo list into the gallery; skipped ones stay on the page as before.
+              Waiting {copy.data.waiting} · copied {copy.data.copied} · skipped {copy.data.skipped} · hidden {copy.data.hidden}. Each run copies up
+              to 10 photos from the old business photo list into the gallery. Skipped photos stay on the business page as old photos until
+              you try again or hide them.
             </p>
-            {copy.data.waiting > 0 && (
-              <form action={copyOldBusinessPhotos} className="mt-3">
-                <input type="hidden" name="locale" value={locale} />
-                <SubmitButton className="btn px-3 py-1.5 text-sm">Copy the next 10</SubmitButton>
-              </form>
+            <form action={copyOldBusinessPhotos} className="mt-3">
+              <input type="hidden" name="locale" value={locale} />
+              <SubmitButton className="btn px-3 py-1.5 text-sm">Copy the next 10</SubmitButton>
+            </form>
+            {skipped.length > 0 && (
+              <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+                {skipped.map((line) => (
+                  <li key={line.id} className="rounded-[5px] border border-line p-3 text-sm">
+                    {line.object_name && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={line.source_url} alt="Old business photo" className="mb-2 h-32 w-full rounded-[5px] object-cover" loading="lazy" />
+                    )}
+                    <p className="font-semibold"><Link href={`/${locale}/businesses/${line.provider_id}`} className="underline">{line.business_name}</Link></p>
+                    <p className="text-muted">Skipped: {SKIP_REASONS[line.reason ?? ''] ?? line.reason}{line.tries > 0 && ` · ${line.tries} tries`}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {line.object_name && !['blocked', 'not_our_storage', 'owner_gone'].includes(line.reason ?? '') && (
+                        <form action={retryOldPhoto}>
+                          <input type="hidden" name="locale" value={locale} />
+                          <input type="hidden" name="line_id" value={line.id} />
+                          <SubmitButton className="btn-outline px-3 py-1.5 text-sm">Try again</SubmitButton>
+                        </form>
+                      )}
+                      <form action={hideOldPhoto}>
+                        <input type="hidden" name="locale" value={locale} />
+                        <input type="hidden" name="line_id" value={line.id} />
+                        <ConfirmSubmitButton className="btn-outline px-3 py-1.5 text-sm" confirmText="Hide this photo for good? It leaves the business page and its file is deleted.">Hide</ConfirmSubmitButton>
+                      </form>
+                    </div>
+                  </li>
+                ))}
+              </ul>
             )}
           </>
         )}

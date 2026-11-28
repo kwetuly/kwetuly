@@ -4,21 +4,18 @@
 // the trust pills from the existing guide-checks component, unchanged). Without a cover the header
 // starts with the avatar and name, as before. Then the anchor tabs (About, Photos, Reviews...): one
 // server-rendered page, no extra requests; a tab with no content is left out by the page.
-import Image from 'next/image';
 import type { ReactNode } from 'react';
-import type { ShownPhoto } from '@/lib/profile-media';
 
 export function ProfileHeader({
   cover,
-  coverAlt,
   avatar,
   name,
   kindLine,
   languages,
   children,
 }: {
-  cover: ShownPhoto | null;
-  coverAlt: string;
+  /** The cover (a CoverPhoto, which opens the viewer with "Report"), or null. */
+  cover: ReactNode | null;
   avatar: ReactNode;
   name: string;
   kindLine?: string | null;
@@ -27,23 +24,9 @@ export function ProfileHeader({
 }) {
   return (
     <header>
-      {cover && (
-        <div
-          className="relative aspect-[2/1] w-full overflow-hidden rounded-[5px] sm:aspect-[3/1]"
-          style={{ backgroundColor: cover.placeholder ?? 'var(--color-surface, #f3f1ec)' }}
-        >
-          <Image
-            src={cover.url}
-            alt={coverAlt}
-            fill
-            priority
-            sizes="(max-width: 1024px) 100vw, 640px"
-            className="object-cover object-center"
-          />
-        </div>
-      )}
+      {cover}
       <div className={`flex gap-5 ${cover ? 'relative -mt-10 px-3 sm:-mt-14 sm:px-4' : ''}`}>
-        <div className={cover ? 'shrink-0 rounded-[5px] bg-white p-1 shadow-sm' : 'shrink-0'}>{avatar}</div>
+        <div className={cover ? 'pointer-events-none shrink-0 rounded-[5px] bg-white p-1 shadow-sm' : 'shrink-0'}>{avatar}</div>
         <div className={`min-w-0 ${cover ? 'pt-12 sm:pt-16' : ''}`}>
           <h1 className="text-3xl font-bold">{name}</h1>
           {kindLine && <p className="mt-1 text-sm font-semibold text-leaf-dark">{kindLine}</p>}

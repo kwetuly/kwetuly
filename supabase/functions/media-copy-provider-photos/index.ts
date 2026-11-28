@@ -1,4 +1,4 @@
-// Copies the old business photos (providers.photos, public URLs in the `avatars` bucket) into `media`
+// Copies the old business photos (providers.photos, objects in the `avatars` bucket) into `media`
 // (slice S6, migration 20261203000100_copy_provider_photos.sql). Run only after Walter approved that
 // migration on the project. Started by an admin from /admin/photos with the admin's own token.
 //
@@ -6,43 +6,35 @@
 //
 // 1. Checks the caller: public.admin_provider_photo_copy_status() with the caller's own token only
 //    answers for an admin with a two-step session.
-// 2. For each waiting photo: only this project's own `avatars` public URLs are fetched (through the
-//    Storage API, never a free URL, so nothing else can be reached); at most 2 MB; the same byte check
-//    as media-finish (still JPEG or WebP, metadata removed, real width and height).
-// 3. Writes the cleaned photo to `media` as the photo and as its thumbnail (no image library here to
-//    make a smaller one; grids on the website are resized by next/image), cache 'max-age=3600', then
-//    public.svc_provider_photo_copy_done() checks the stored files and adds the media row.
-// Refused or failed photos are marked skipped with a reason and their files deleted. The old files in
-// `avatars` stay. Logs only codes and counts, never names, ids or links.
+// 2. public.svc_provider_photo_copy_list() leases waiting lines (5 minutes, skip locked). Each line
+//    names an object in `avatars` inside the business owner's own folder, checked by the database;
+//    no link is fetched, so nothing else can be reached. Blocked (removed) objects are never listed.
+// 3. At most 2 MB; the same byte check as media-finish (still JPEG or WebP, metadata removed, real
+//    width and height). There is no image library here to make a smaller thumbnail, so the photo is
+//    its own thumbnail and must be within 300 KB (private.media_thumb_max_bytes); bigger photos are
+//    skipped ('thumb_too_big') and stay old photos until the owner uploads them again.
+// 4. Writes the photo to `media` (photo and thumbnail, cache 'max-age=3600'), then
+//    public.svc_provider_photo_copy_done() checks the stored files, adds the media row and takes the
+//    link out of providers.photos. Files of a line that was not copied are deleted again (the hourly
+//    media sweep deletes any that are left, 'no_row').
+// Download and write failures are tried again up to 3 times (svc_provider_photo_copy_fail).
+// Logs only codes and counts, never names, ids or links.
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { cleanImageBytes } from '../_shared/image-bytes.ts';
 
 const env = (key: string) => Deno.env.get(key) ?? '';
 const MAX_BYTES = 2097152;
+const THUMB_MAX = 307200;
+const NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/business(-extra)?-[0-9]{10,16}\.(jpg|png|webp)$/;
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type Status = { waiting: number; copied: number; skipped: number };
-type Waiting = { copy_id: string; provider_id: string; owner_id: string; source_url: string; position: number };
-
-/** The object name inside `avatars` when the URL is one of this project's public avatars URLs. */
-function avatarsPath(url: string, base: string): string | null {
-  const prefix = `${base.replace(/\/$/, '')}/storage/v1/object/public/avatars/`;
-  if (!url.startsWith(prefix)) return null;
-  const rest = url.slice(prefix.length).split('?')[0];
-  let name: string;
-  try {
-    name = rest.split('/').map(decodeURIComponent).join('/');
-  } catch {
-    return null;
-  }
-  if (!name || name.includes('..') || name.startsWith('/')) return null;
-  return name;
-}
+type Status = { waiting: number; copied: number; skipped: number; hidden: number };
+type Waiting = { copy_id: string; provider_id: string; owner_id: string; object_name: string };
 
 Deno.serve(async (req) => {
   const json = (body: unknown, status = 200) =>
@@ -73,38 +65,42 @@ Deno.serve(async (req) => {
 
   const results: Record<string, number> = {};
   const count = (code: string) => (results[code] = (results[code] ?? 0) + 1);
-  const skip = async (row: Waiting, reason: string) => {
-    await db.rpc('svc_provider_photo_copy_skip', { p_copy_id: row.copy_id, p_reason: reason });
-    count(reason);
+  const fail = async (row: Waiting, reason: string) => {
+    const { data } = await db.rpc('svc_provider_photo_copy_fail', { p_copy_id: row.copy_id, p_reason: reason });
+    count(`${reason}:${data ?? 'error'}`);
   };
   const media = db.storage.from('media');
 
   for (const row of (list ?? []) as Waiting[]) {
-    const name = avatarsPath(row.source_url, base);
-    if (!name) {
-      await skip(row, 'not_our_storage');
+    // The database checked the name; this is a second safeguard.
+    if (!NAME.test(row.object_name) || row.object_name.split('/')[0] !== row.owner_id) {
+      await fail(row, 'file_type');
       continue;
     }
-    const download = await db.storage.from('avatars').download(name);
+    const download = await db.storage.from('avatars').download(row.object_name);
     if (download.error || !download.data) {
-      await skip(row, 'download_failed');
+      await fail(row, 'download_failed');
       continue;
     }
     if (download.data.size > MAX_BYTES) {
-      await skip(row, 'too_big');
+      await fail(row, 'too_big');
       continue;
     }
     const clean = cleanImageBytes(new Uint8Array(await download.data.arrayBuffer()));
     if (!clean.ok) {
-      await skip(row, 'file_type');
+      await fail(row, 'file_type');
       continue;
     }
     if (clean.width > 4000 || clean.height > 4000) {
-      await skip(row, 'bad_size');
+      await fail(row, 'bad_size');
       continue;
     }
     if (clean.bytes.length > MAX_BYTES) {
-      await skip(row, 'too_big');
+      await fail(row, 'too_big');
+      continue;
+    }
+    if (clean.bytes.length > THUMB_MAX) {
+      await fail(row, 'thumb_too_big');
       continue;
     }
     const ext = clean.mime === 'image/webp' ? 'webp' : 'jpg';
@@ -115,7 +111,7 @@ Deno.serve(async (req) => {
     const [a, b] = await Promise.all([media.upload(path, clean.bytes, options), media.upload(thumb, clean.bytes, options)]);
     if (a.error || b.error) {
       await media.remove([path, thumb]).catch(() => undefined);
-      await skip(row, 'write_failed');
+      await fail(row, 'write_failed');
       continue;
     }
     const { data: done, error: doneError } = await db.rpc('svc_provider_photo_copy_done', {
@@ -128,7 +124,7 @@ Deno.serve(async (req) => {
     if (doneError || done !== 'copied') {
       // Not shown: take the files out of the public bucket again.
       await media.remove([path, thumb]).catch(() => undefined);
-      if (doneError) await skip(row, 'write_failed');
+      if (doneError) await fail(row, 'write_failed').catch(() => undefined);
       else count(String(done));
       continue;
     }

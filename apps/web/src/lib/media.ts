@@ -20,7 +20,9 @@ import {
   type MediaItem,
   type MediaSubjectKind,
 } from '@kwetuly/shared';
+import { updateTag } from 'next/cache';
 import { getCurrentUser } from './auth';
+import { MEDIA_CACHE_TAG } from './profile-media';
 import { createClient } from './supabase/server';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -118,6 +120,8 @@ export async function removeMedia(id: string): Promise<{ ok: true } | Fail> {
   const supabase = await createClient();
   const { data, error } = await supabase.rpc('remove_my_media', { p_id: id }).single<{ bucket: string; staging: string; paths: string[] }>();
   if (error || !data) return fail(error?.message);
+  // S6 (QA M1): public pages stop listing the photo at once.
+  updateTag(MEDIA_CACHE_TAG);
   await removeFiles(supabase, [data.bucket, data.staging], data.paths);
   return { ok: true };
 }

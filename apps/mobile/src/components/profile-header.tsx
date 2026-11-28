@@ -1,25 +1,22 @@
 import type { ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { Image } from 'expo-image';
-import type { ShownPhoto } from '@/lib/profile-media';
 import { useType } from '@/lib/use-type';
 import { brand, colors, radius, space } from '@/theme';
 
-// Header of public guide and business screens (slice S6, design section 5.1): the cover as a 2:1
-// centred crop (the website shows 3:1 on wide screens), the avatar over its bottom-left edge, the
-// name, the kind line and languages; then whatever the screen passes in (sample label, check pills
-// from the existing guide-checks component). Without a cover: avatar and name side by side.
+// Header of public guide and business screens (slice S6, design section 5.1): the cover (a CoverPhoto,
+// a 2:1 centred crop that opens the viewer with "Report"; the website shows 3:1 on wide screens), the
+// avatar over its bottom-left edge, the name, the kind line and languages; then whatever the screen
+// passes in (headline, rating). Without a cover it is exactly the old look: avatar and name side by
+// side, the screen's lines under the name (QA L1).
 export function ProfileHeader({
   cover,
-  coverLabel,
   avatar,
   name,
   kindLine,
   languages,
   children,
 }: {
-  cover: ShownPhoto | null;
-  coverLabel: string;
+  cover: ReactNode | null;
   avatar: ReactNode;
   name: string;
   kindLine?: string | null;
@@ -27,38 +24,34 @@ export function ProfileHeader({
   children?: ReactNode;
 }) {
   const { type } = useType();
-  const text = (
-    <View style={{ flex: 1, gap: space.xs }}>
+  const lines = (
+    <>
       <Text accessibilityRole="header" style={type.title2}>{name}</Text>
       {kindLine ? <Text style={{ ...type.label, color: brand.link }}>{kindLine}</Text> : null}
       {languages ? <Text style={{ ...type.meta, color: colors.secondaryLabel }}>{languages}</Text> : null}
-    </View>
+    </>
   );
   if (!cover) {
     return (
-      <View style={{ gap: space.md }}>
-        <View style={{ flexDirection: 'row', gap: space.lg, alignItems: 'center' }}>
-          {avatar}
-          {text}
+      <View style={{ flexDirection: 'row', gap: space.lg, alignItems: 'center' }}>
+        {avatar}
+        <View style={{ flex: 1, gap: space.xs }}>
+          {lines}
+          {children}
         </View>
-        {children}
       </View>
     );
   }
   return (
     <View style={{ gap: space.md }}>
-      <Image
-        source={{ uri: cover.url }}
-        accessibilityLabel={coverLabel}
-        contentFit="cover"
-        contentPosition="center"
-        style={{ width: '100%', aspectRatio: 2, borderRadius: radius.media, backgroundColor: cover.placeholder ?? colors.fill }}
-      />
-      <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'flex-end', marginTop: -space.xxxl, paddingHorizontal: space.md }}>
+      {cover}
+      <View pointerEvents="none" style={{ flexDirection: 'row', marginTop: -space.xxxl, paddingHorizontal: space.md }}>
         <View style={{ padding: space.xs, borderRadius: radius.card, backgroundColor: colors.card }}>{avatar}</View>
       </View>
-      {text}
-      {children}
+      <View style={{ gap: space.xs }}>
+        {lines}
+        {children}
+      </View>
     </View>
   );
 }
