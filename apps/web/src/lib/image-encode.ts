@@ -117,3 +117,25 @@ export async function encodeImage(file: Blob, spec: UploadFieldSpec, crop?: Crop
     bitmap.close();
   }
 }
+
+/**
+ * A photo of a document (slice S9, field 'document'): no crop and no thumbnail, at most 2400 px,
+ * WebP (JPEG where the browser cannot write it), under the field's 15 MB. Redrawn like every photo,
+ * so location and camera data are never uploaded. Throws DecodeError if the browser cannot read it.
+ */
+export async function encodeDocumentImage(file: Blob, spec: UploadFieldSpec): Promise<{ blob: Blob; mime: MediaMime }> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new DecodeError('Cannot read');
+  }
+  try {
+    const rect = { x: 0, y: 0, width: bitmap.width, height: bitmap.height };
+    const size = fitWithin(rect.width, rect.height, spec.maxWidth, spec.maxHeight);
+    const main = await encodeUnder(bitmap, rect, size.width, size.height, spec.maxBytes, null);
+    return { blob: main.blob, mime: main.mime };
+  } finally {
+    bitmap.close();
+  }
+}

@@ -36,3 +36,4 @@ export { guideProgressText, guideProgressLine, type GuideProgressText } from './
 export * from './profile-links';
 export { uploadsText, type UploadsText, type UploadQueueState } from './uploads';
 export { guideSignupText, type GuideSignupText } from './guide-signup';
+export { guideDocumentsPublicText, guideDocumentsText, type GuideDocumentsPublicText, type GuideDocumentsText } from './guide-documents';
