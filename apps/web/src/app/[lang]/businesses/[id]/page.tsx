@@ -25,7 +25,7 @@ export async function generateMetadata({ params }: PageProps<'/[lang]/businesses
   const { id } = await params;
   const business = await getBusiness(id);
   if (!business) return {};
-  return pageMeta({ path: `/businesses/${id}`, title: business.business_name, description: business.story?.slice(0, 160) ?? business.base_region, image: business.photo_url ?? undefined });
+  return pageMeta({ path: `/businesses/${id}`, title: business.business_name, description: business.story?.slice(0, 160) ?? business.base_region, image: oldPhotoLinks([business.photo_url], business.is_sample)[0] });
 }
 
 // Cache Components needs at least one sample id to check the page at build time. Unknown ids

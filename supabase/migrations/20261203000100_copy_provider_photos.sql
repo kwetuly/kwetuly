@@ -3,14 +3,33 @@
 -- Needs: 20261126000100_media_uploads.sql, 20261203000000_content_reports.sql (order only),
 -- 20261016000200_business_listings.sql (providers.photos), 20261012000100_private_helpers.sql (is_trusted).
 --
--- ON A TEST OR LOCAL PROJECT, FIRST point the storage address at that project (no secret, just its URL):
+-- BEFORE APPLYING ON LIVE (QA Low 2), a read-only preview: how many old photo links of real (not sample)
+-- businesses are not in the exact form, so they stop showing after this migration. Changes nothing:
+--   with b(base) as (values ('https://zsymxfommlxqqfywekuy.supabase.co'))
+--   select count(*) as links_not_shown, count(distinct p.id) as businesses
+--   from b, public.providers p
+--   cross join lateral unnest(array_remove(coalesce(p.photos, '{}') || array[p.photo_url], null)) as u(url)
+--   where not p.is_sample
+--     and not (left(u.url, char_length(b.base)) = b.base
+--              and substr(u.url, char_length(b.base) + 1)
+--                  ~ ('^/storage/v1/object/public/avatars/' || p.owner_id::text || '/business(-extra)?-[0-9]{10,16}\.(jpg|png|webp)$'));
+--
+-- ON A TEST OR LOCAL PROJECT, right after this migration (QA Low 1). The migration filled the copy lines
+-- with the live address, so every old link there was marked 'not_our_storage'. Run these three in order:
 --   update private.settings set value = 'https://<project ref>.supabase.co' where key = 'storage_public_url';
---   (local: 'http://127.0.0.1:54321'). Until then owners there cannot add business photos.
+--     (local: 'http://127.0.0.1:54321')
+--   delete from private.provider_photo_copies where state = 'skipped' and reason = 'not_our_storage' and object_name is null;
+--   select private.provider_photo_copies_fill();
+-- Until then owners there cannot add business photos.
+--
+-- The website's NEXT_PUBLIC_SUPABASE_URL and the app's EXPO_PUBLIC_SUPABASE_URL must equal the
+-- storage_public_url setting (same scheme, host and port; one trailing slash is ignored on both sides),
+-- or old photos are left out of pages (QA Low 3).
 --
 -- Slice S6: copy the old business photos (providers.photos, public URLs in the `avatars` bucket) into
 -- `media` (subject provider, field gallery, state live, in their order, at most 12). Safe to run twice.
--- Changes after the S6 security reviews (H1, H2, M1-M3, L1, L3; round 3 N1-N6) and QA (H1-H2, M3-M4, L7;
--- round 3 N5, N7, N10).
+-- Changes after the S6 security reviews (H1, H2, M1-M3, L1, L3; round 3 N1-N6, L-a) and QA (H1-H2, M3-M4, L7;
+-- round 3 N5, N7, N10; Low 1-3).
 --
 -- Every old photo is matched on its `avatars` OBJECT NAME ({owner id}/business[-extra]-{digits}.{ext}),
 -- never on the raw link, so the same file under another link (?v=1, other spelling) is the same photo.
@@ -18,7 +37,8 @@
 -- from the stored link.
 --   1. private.provider_photo_copies: one line per old photo of a real (not sample) business: waiting,
 --      copied, skipped (with a reason; an admin may try again or hide it), hidden, or 'main' for the
---      main photo (photo_url, never copied; an admin may hide it, QA N5). Kept up to date by a trigger on
+--      main photo (photo_url, never copied; an admin may hide it, QA N5; it becomes 'waiting' when the
+--      same object is added to photos, L-a). Kept up to date by a trigger on
 --      providers, so photos added later through the old form are queued at once and listed for the admin.
 --   2. The `media-copy-provider-photos` Edge Function (started by an admin) leases up to 20 waiting lines
 --      (for update skip locked, 5 minutes), downloads each object from `avatars`, runs the same byte
@@ -193,15 +213,24 @@ begin
     where not p.is_sample and (p_provider is null or p.id = p_provider)
       and p.photo_url is not null and char_length(p.photo_url) <= 2000
   )
-  insert into private.provider_photo_copies (provider_id, position, source_url, object_name, state, reason)
-  select l.provider_id, l.position, l.url, l.name,
-         case when private.avatar_object_blocked(l.name) then 'skipped' when l.position = 0 then 'main' else 'waiting' end,
-         case when private.avatar_object_blocked(l.name) then 'blocked' end
-  from links l
-  where l.name is not null
-  -- Photos (1..) win over the main photo (0) for the same object.
-  order by l.position desc nulls last
-  on conflict (provider_id, object_name) where object_name is not null do nothing;
+  -- One row per object: a photos link (1..) wins over the main photo (0); the first photos link wins
+  -- over a later copy of the same object.
+  , picked as (
+    select distinct on (l.provider_id, l.name) l.provider_id, l.position, l.url, l.name
+    from links l
+    where l.name is not null
+    order by l.provider_id, l.name, (l.position = 0), l.position
+  )
+  insert into private.provider_photo_copies as c (provider_id, position, source_url, object_name, state, reason)
+  select k.provider_id, k.position, k.url, k.name,
+         case when private.avatar_object_blocked(k.name) then 'skipped' when k.position = 0 then 'main' else 'waiting' end,
+         case when private.avatar_object_blocked(k.name) then 'blocked' end
+  from picked k
+  -- Security L-a: a 'main' line whose object is later added to photos becomes a waiting photos line,
+  -- so it is listed and copied. Every other line stays as it is.
+  on conflict (provider_id, object_name) where object_name is not null do update
+    set position = excluded.position, source_url = excluded.source_url, state = 'waiting', updated_at = now()
+    where c.state = 'main' and excluded.position > 0 and excluded.state = 'waiting';
   get diagnostics v_rows = row_count;
   v_count := v_rows;
 

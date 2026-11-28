@@ -247,11 +247,16 @@ select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000
 set local role authenticated;
 select pg_temp.expect_error($q$select * from public.admin_provider_photo_copy_status()$q$, 'admin without two-step session', 'forbidden');
 reset role;
+-- QA small risk: the lists are oldest first with a limit, so the made-up lines are dated 2000-01-01
+-- (rolled back) to come first however many lines the project has; then they are looked up by id.
+update private.provider_photo_copies set updated_at = '2000-01-01T00:00:00Z'
+where id in (select id from t_lines where k in ('other', 'two', 'full', 'three', 'main'));
 select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000000c3","role":"authenticated","aal":"aal2"}', true);
 set local role authenticated;
 select pg_temp.check((select copied >= 2 and skipped >= 4 from public.admin_provider_photo_copy_status()), 'status counts');
-select pg_temp.check((select count(*) >= 4 from public.admin_provider_photo_lines('skipped', 500) l where l.id in (select id from t_lines)), 'skipped lines listed');
-select pg_temp.check(exists (select 1 from public.admin_provider_photo_lines('main', 500) l where l.id = (select id from t_lines where k = 'main')),
+select pg_temp.check((select count(*) = 4 from public.admin_provider_photo_lines('skipped', 4) l
+                      where l.id in (select id from t_lines where k in ('other', 'two', 'full', 'three'))), 'skipped lines listed');
+select pg_temp.check(exists (select 1 from public.admin_provider_photo_lines('main', 1) l where l.id = (select id from t_lines where k = 'main')),
                      'the main photo is listed for the admin (QA N5)');
 select pg_temp.expect_error($q$select * from public.admin_provider_photo_lines('made_up', 10)$q$, 'unknown state (N6)', 'Unknown state');
 select public.admin_provider_photo_retry(id) from t_lines where k = 'two';
@@ -295,6 +300,35 @@ set local role authenticated;
 select pg_temp.expect_error($q$select public.admin_provider_photo_retry((select id from t_lines where k = 'two'))$q$, 'a file type skip cannot be tried again', 'cannot be tried again');
 reset role;
 select pg_temp.check((select count(*) = 0 from public.media where id = (select media from t_lines where k = 'two')), 'no media row for a skipped photo');
+
+-- 4c. Security L-a: a main photo whose object is later added to photos is listed and copied ----
+insert into public.providers (id, owner_id, business_name, base_region, business_type, verification_status, photos, photo_url)
+values ('e6e6e6e6-0000-4000-8000-0000000000e6', 'a1a1a1a1-0000-4000-8000-0000000000a1', 'CP main-only lodge', 'Arusha', 'lodge', 'approved',
+        '{}', pg_temp.url('business-1700000000066.jpg'));
+insert into t_lines (k, id) select 'promoted', id from private.provider_photo_copies
+where provider_id = 'e6e6e6e6-0000-4000-8000-0000000000e6' and object_name like '%1700000000066.jpg';
+select pg_temp.check((select state = 'main' and position = 0 from private.provider_photo_copies where id = (select id from t_lines where k = 'promoted')),
+                     'a main photo alone is a ''main'' line');
+select pg_temp.put('avatars', 'a1a1a1a1-0000-4000-8000-0000000000a1/business-1700000000066.jpg', 50000, 'image/jpeg');
+select set_config('request.jwt.claims', '{"sub":"a1a1a1a1-0000-4000-8000-0000000000a1","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+update public.providers set photos = array[pg_temp.url('business-1700000000066.jpg')] where id = 'e6e6e6e6-0000-4000-8000-0000000000e6';
+reset role;
+select pg_temp.check((select count(*) = 1 from private.provider_photo_copies where provider_id = 'e6e6e6e6-0000-4000-8000-0000000000e6'),
+                     'still one line for the object');
+select pg_temp.check((select state = 'waiting' and position = 1 and reason is null from private.provider_photo_copies
+                      where id = (select id from t_lines where k = 'promoted')), 'the main line becomes a waiting photos line (L-a)');
+select private.provider_photo_copies_fill('e6e6e6e6-0000-4000-8000-0000000000e6');
+select pg_temp.check((select state = 'waiting' and position = 1 from private.provider_photo_copies where id = (select id from t_lines where k = 'promoted')),
+                     'filling again leaves it waiting');
+set local role service_role;
+select pg_temp.lease(array['promoted']);
+reset role;
+-- A copied, skipped or hidden line is never turned back into waiting by this (only 'main' lines are).
+update public.providers set photos = photos || array[pg_temp.url('business-1700000000000.jpg')] where id = 'e1e1e1e1-0000-4000-8000-0000000000e1';
+select pg_temp.check((select state = 'hidden' from private.provider_photo_copies where id = (select id from t_lines where k = 'main')),
+                     'a hidden main line stays hidden when its object is added to photos');
+select private.provider_photo_unlink('e1e1e1e1-0000-4000-8000-0000000000e1', 'a1a1a1a1-0000-4000-8000-0000000000a1/business-1700000000000.jpg', false);
 
 -- 5. Removed everywhere (H1, H2, N3) ---------------------------------------------------------
 -- The main photo (photo_url) is the same file as 'one' for this check.
