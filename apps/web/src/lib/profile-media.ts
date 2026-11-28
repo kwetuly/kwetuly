@@ -1,7 +1,7 @@
 import 'server-only';
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { cacheLife, cacheTag } from 'next/cache';
-import { MEDIA_COLUMNS, mediaPublicUrl, type MediaItem } from '@kwetuly/shared';
+import { MEDIA_COLUMNS, mediaPublicUrl, shownOldPhotos, type MediaItem } from '@kwetuly/shared';
 
 // Cover and gallery photos on public guide and business pages (slice S6). Public data, no session:
 // row level security returns only shown photos ('live' or 'checked') of approved guides and
@@ -12,7 +12,8 @@ import { MEDIA_COLUMNS, mediaPublicUrl, type MediaItem } from '@kwetuly/shared';
 //
 // Old business photos (providers.photos) are shown after the media photos. The database keeps that
 // list clean: a copied photo leaves it, a removed or hidden one leaves it and is blocked, and owners
-// can only add their own uploads (20261203000100_copy_provider_photos.sql).
+// can only add their own uploads (20261203000100_copy_provider_photos.sql). Their links are rebuilt
+// from the `avatars` object name at this project's address, never taken as stored (security N2).
 
 export const MEDIA_CACHE_TAG = 'media';
 
@@ -80,8 +81,11 @@ async function safeLoad(kind: 'guide' | 'provider', id: string): Promise<Profile
 
 export const getGuideMedia = (guideId: string) => safeLoad('guide', guideId);
 
+/** Old photo links a page may show (see shownOldPhotos in packages/shared/src/reports.ts). */
+export const oldPhotoLinks = (urls: (string | null | undefined)[], isSample: boolean) => shownOldPhotos(urls, process.env.NEXT_PUBLIC_SUPABASE_URL!, isSample);
+
 /** A business: its media photos first, then its old photos (at most 12 in all). */
-export async function getBusinessMedia(providerId: string, oldPhotos: string[]): Promise<ProfileMedia> {
+export async function getBusinessMedia(providerId: string, oldPhotos: string[], isSample: boolean): Promise<ProfileMedia> {
   const media = await safeLoad('provider', providerId);
-  return { cover: media.cover, gallery: [...media.gallery, ...oldPhotos.map(oldPhoto)].slice(0, 12) };
+  return { cover: media.cover, gallery: [...media.gallery, ...oldPhotoLinks(oldPhotos, isSample).map(oldPhoto)].slice(0, 12) };
 }

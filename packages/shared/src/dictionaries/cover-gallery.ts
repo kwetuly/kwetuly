@@ -350,3 +350,12 @@ const TEXT: Record<Locale, Text> = {
 
 export type CoverGalleryText = Text;
 export const coverGalleryText = (locale: Locale | string): CoverGalleryText => TEXT[locale as Locale] ?? en;
+
+// Business owners (English and Kiswahili): the database refused a photo on the old business form
+// (error 'photo_not_allowed', 20261203000100_copy_provider_photos.sql). Kiswahili is a draft.
+const OWNER = {
+  en: { photoNotAllowed: 'Sorry, this photo cannot be added. Please choose the photo again and upload it here. A photo that Kwetuly removed cannot be added again.' },
+  sw: { photoNotAllowed: 'Samahani, picha hii haiwezi kuongezwa. Tafadhali chagua picha tena na uipakie hapa. Picha ambayo Kwetuly iliiondoa haiwezi kuongezwa tena.' },
+};
+export type CoverGalleryOwnerText = (typeof OWNER)['en'];
+export const coverGalleryOwnerText = (locale: Locale | string): CoverGalleryOwnerText => (locale === 'sw' ? OWNER.sw : OWNER.en);

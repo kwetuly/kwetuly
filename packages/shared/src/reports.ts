@@ -33,3 +33,40 @@ export function photoAspect(width: number | null | undefined, height: number | n
   if (!width || !height || width < 1 || height < 1) return 4 / 3;
   return Math.min(Math.max(width / height, 0.25), 4);
 }
+
+// Old business photos (providers.photos, slice S6). Pages never show the stored link: they read the
+// `avatars` object name from it, in the exact form the website and app write, and build the link from
+// this project's own address (security N2). The pattern matches private.avatars_object_name in
+// 20261203000100_copy_provider_photos.sql (reports.test.ts compares them).
+export const AVATARS_OBJECT_PATTERN = /^\/storage\/v1\/object\/public\/avatars\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(business(?:-extra)?-[0-9]{10,16}\.(?:jpg|png|webp))$/;
+
+/** The `avatars` object name of an old business photo link at `base` (this project's address), or null. */
+export function avatarsObjectName(url: string | null | undefined, base: string): string | null {
+  const root = base.replace(/\/$/, '');
+  if (!url || !root || !url.startsWith(root)) return null;
+  const m = AVATARS_OBJECT_PATTERN.exec(url.slice(root.length));
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** The public link to an `avatars` object, built from this project's address. */
+export function avatarsPublicUrl(base: string, name: string): string {
+  return `${base.replace(/\/$/, '')}/storage/v1/object/public/avatars/${name}`;
+}
+
+/**
+ * The old photo links a page may show: real businesses only through their object name (rebuilt at this
+ * project's address; anything else is left out); sample businesses keep their stock photo links, which
+ * their credit lines are matched on.
+ */
+export function shownOldPhotos(urls: (string | null | undefined)[], base: string, isSample: boolean): string[] {
+  const out: string[] = [];
+  for (const url of urls) {
+    if (!url) continue;
+    if (isSample) out.push(url);
+    else {
+      const name = avatarsObjectName(url, base);
+      if (name) out.push(avatarsPublicUrl(base, name));
+    }
+  }
+  return [...new Set(out)];
+}

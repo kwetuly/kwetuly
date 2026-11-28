@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { coverGalleryText } from './dictionaries/cover-gallery';
 import { LOCALES as locales } from './locales';
-import { REPORT_NOTE_MAX, photoAspect, reportErrorCode, reportReasons, reportStatuses, reportSubjectKinds } from './reports';
+import { AVATARS_OBJECT_PATTERN, REPORT_NOTE_MAX, avatarsObjectName, avatarsPublicUrl, photoAspect, shownOldPhotos, reportErrorCode, reportReasons, reportStatuses, reportSubjectKinds } from './reports';
 
 const sql = readFileSync(new URL('../../../supabase/migrations/20261203000000_content_reports.sql', import.meta.url), 'utf8');
 const copySql = readFileSync(new URL('../../../supabase/migrations/20261203000100_copy_provider_photos.sql', import.meta.url), 'utf8');
@@ -45,6 +45,21 @@ describe('content reports', () => {
       expect(t.showAll).toContain('{n}');
       expect(t.anonymous && t.oldPhotoNote && t.contactUs).toBeTruthy();
     }
+  });
+
+  it('reads old business photo links like the database does', () => {
+    const base = 'https://abc.supabase.co';
+    const name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000001.jpg';
+    expect(avatarsObjectName(`${base}/storage/v1/object/public/avatars/${name}`, base)).toBe(name);
+    expect(avatarsObjectName(`${base}/storage/v1/object/public/avatars/${name}?v=1`, base)).toBeNull();
+    expect(avatarsObjectName(`https://evil.example/storage/v1/object/public/avatars/${name}`, base)).toBeNull();
+    expect(avatarsObjectName(`${base}/storage/v1/object/public/sample-media/x.jpg`, base)).toBeNull();
+    expect(shownOldPhotos([`${base}/storage/v1/object/public/avatars/${name}`, 'https://elsewhere.example/x.jpg', null], base, false))
+      .toEqual([avatarsPublicUrl(base, name)]);
+    expect(shownOldPhotos(['https://elsewhere.example/x.jpg'], base, true)).toEqual(['https://elsewhere.example/x.jpg']);
+    // Same pattern as private.avatars_object_name.
+    const sqlPattern = copySql.match(/'(\^\/storage\/v1\/object\/public\/avatars\/[^']+)'\) as r/)![1];
+    expect(sqlPattern.replace(/\\\./g, '.')).toBe(AVATARS_OBJECT_PATTERN.source.replace(/\\\//g, '/').replace(/\\\./g, '.'));
   });
 
   it('boxes photos without layout shift', () => {

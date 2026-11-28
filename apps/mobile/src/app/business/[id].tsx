@@ -7,7 +7,7 @@ import { BUSINESS_TYPES, ORDER_TYPES, coverGalleryText, fillText, isReservableTy
 import { BusinessBadge } from '@/components/business-card';
 import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
-import { oldPhoto, useProfileMedia } from '@/lib/profile-media';
+import { oldPhoto, oldPhotoLinks, useProfileMedia } from '@/lib/profile-media';
 import { GLYPHS } from '@/components/glyph';
 import { PhotoCredits, SampleOffer } from '@/components/sample-offer';
 import { Avatar, Button, Card, Chip, Field, FormMessage, Muted, ScreenState, SectionTitle } from '@/components/ui';
@@ -45,13 +45,15 @@ export default function BusinessScreen() {
   const needsSetup = useNeedsSetup();
   // Cover, gallery and tabs (slice S6) while feature.cover_gallery is on. The photos are read with either
   // look, so a photo copied into `media` still shows (and a removed one never does) when it is off.
-  const { on: galleryOn, media: gallery } = useProfileMedia('provider', b?.id, b?.photos ?? []);
+  const { on: galleryOn, media: gallery } = useProfileMedia('provider', b?.id, b?.photos ?? [], !!b?.is_sample);
   const [tab, setTab] = useState<'about' | 'photos'>('about');
   if (!b) return <ScreenState screen loading={business.isLoading} error={business.error} onRetry={() => business.refetch()} empty emptyText={t.ux.notFoundTitle} />;
   const isShop = ORDER_TYPES.includes(b.business_type);
   // Old look: the main photo, then the gallery, as before.
-  const photos = [b.photo_url, ...gallery.gallery.map((p) => p.url)].filter((p): p is string => !!p).slice(0, 7);
-  const cover = gallery.cover ?? (b.photo_url ? oldPhoto(b.photo_url) : null);
+  // The main photo's link is rebuilt from its object name too (security N2).
+  const mainPhoto = oldPhotoLinks([b.photo_url], b.is_sample)[0] ?? null;
+  const photos = [...new Set([mainPhoto, ...gallery.gallery.map((p) => p.url)].filter((p): p is string => !!p))].slice(0, 7);
+  const cover = gallery.cover ?? (mainPhoto ? oldPhoto(mainPhoto) : null);
   const cg = coverGalleryText(locale);
   const tabs = galleryOn
     ? [{ id: 'about' as const, label: cg.tabs.about }, ...(gallery.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : [])]
@@ -107,7 +109,7 @@ export default function BusinessScreen() {
           ))}
         </ScrollView>
       )}
-      {b.is_sample && <PhotoCredits urls={galleryOn ? [b.photo_url, ...gallery.gallery.map((p) => p.url)] : photos} />}
+      {b.is_sample && <PhotoCredits urls={galleryOn ? [mainPhoto, ...gallery.gallery.map((p) => p.url)] : photos} />}
       <BusinessBadge business={b} full />
       {b.has_referral_agreement && <Muted>{bt.commissionNote}</Muted>}
       {reservable && (entry.data === 'open' || entry.data === 'soon') && (

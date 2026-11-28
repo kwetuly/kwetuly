@@ -70,9 +70,10 @@ from t_photos t order by t.n;
 
 -- Photos that may not be reported: still uploading, and shown but on a guide that is not approved.
 insert into t_ids (k, id) values ('uploading', gen_random_uuid()), ('pending_guide_photo', gen_random_uuid());
-insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, consent_version)
+-- QA N2: a consent version always comes with its time (check media_consent_time).
+insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, consent_version, consented_at)
 select id, 'a1a1a1a1-0000-4000-8000-0000000000a1', 'guide', '97979797-0000-4000-8000-000000000097', 'cover',
-       'a1a1a1a1-0000-4000-8000-0000000000a1/' || id || '.webp', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || id || '-thumb.webp', 'photo-consent-2026-11'
+       'a1a1a1a1-0000-4000-8000-0000000000a1/' || id || '.webp', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || id || '-thumb.webp', 'photo-consent-2026-11', now()
 from t_ids where k = 'uploading';
 insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, mime, bytes, width, height,
                           state, consent_version, consented_at, finished_at)
@@ -179,9 +180,16 @@ select pg_temp.expect_error($q$select * from public.admin_reports('open', 10)$q$
 
 select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000000c3","role":"authenticated","aal":"aal2"}', true);
 select pg_temp.expect_error($q$select * from public.admin_reports('closed', 10)$q$, 'unknown status', 'Unknown status');
+-- QA N4: the temp table is made as postgres (the admin's claims stay set, so admin_reports still sees an
+-- admin). rn is the position in the function's own output (with ordinality), so "oldest first" tests the
+-- function's order, not an order this script imposes.
+reset role;
 create temp table t_queue on commit drop as
-  select r.*, row_number() over () as rn from public.admin_reports('open', 500) r
+  select r.*, row_number() over (order by r.ordinality) as rn
+  from public.admin_reports('open', 500) with ordinality r
   where r.reporter_id in ('b2b2b2b2-0000-4000-8000-0000000000b2', 'd4d4d4d4-0000-4000-8000-0000000000d4');
+grant all on t_queue to authenticated;
+set local role authenticated;
 select pg_temp.check((select count(*) = 12 from t_queue), 'admin sees the twelve open made-up reports');
 select pg_temp.check((select bool_and(a.created_at <= b.created_at) from t_queue a join t_queue b on b.rn = a.rn + 1), 'oldest first');
 select pg_temp.check((select count(*) = 1 from public.admin_reports('open', 1)), 'limit is kept');

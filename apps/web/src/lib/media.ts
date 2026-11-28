@@ -123,5 +123,9 @@ export async function removeMedia(id: string): Promise<{ ok: true } | Fail> {
   // S6 (QA M1): public pages stop listing the photo at once.
   updateTag(MEDIA_CACHE_TAG);
   await removeFiles(supabase, [data.bucket, data.staging], data.paths);
+  // S6 (N3): a photo copied from the old business photos also loses its blocked original in `avatars`
+  // (null for every other photo). If this fails, the hourly media sweep deletes it.
+  const { data: original } = await supabase.rpc('my_media_original', { p_id: id });
+  if (typeof original === 'string' && original) await supabase.storage.from('avatars').remove([original]).catch(() => undefined);
   return { ok: true };
 }

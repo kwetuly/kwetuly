@@ -17,7 +17,7 @@ import { PhotoCredits, SampleOffer } from '@/components/sample-offer';
 import { ReserveEntry } from './reserve-entry';
 import { featureOn } from '@/lib/features';
 import { getCurrentUser } from '@/lib/auth';
-import { getBusinessMedia, oldPhoto } from '@/lib/profile-media';
+import { getBusinessMedia, oldPhoto, oldPhotoLinks } from '@/lib/profile-media';
 import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, ProfileTabs } from '@/components/profile-header';
 
@@ -58,11 +58,13 @@ async function Content({ params, searchParams, t, locale }: PageProps<'/[lang]/b
   // Cover and gallery (slice S6). The media photos are read with either layout, so a photo copied into
   // `media` still shows (and a removed one never does) when feature.cover_gallery is off.
   const [galleryOn, user] = await Promise.all([featureOn('cover_gallery'), getCurrentUser()]);
-  const media = await getBusinessMedia(business.id, business.photos);
+  const media = await getBusinessMedia(business.id, business.photos, business.is_sample);
+  // The main photo's link is rebuilt from its object name too (security N2).
+  const mainPhoto = oldPhotoLinks([business.photo_url], business.is_sample)[0] ?? null;
   // Old layout (switch off): the main photo, then the gallery, as before.
-  const photos = [business.photo_url, ...media.gallery.map((p) => p.url)].filter((p): p is string => !!p).slice(0, 7);
+  const photos = [...new Set([mainPhoto, ...media.gallery.map((p) => p.url)].filter((p): p is string => !!p))].slice(0, 7);
   // The cover is the business's cover photo, or its main photo until it has one.
-  const cover = media.cover ?? (business.photo_url ? oldPhoto(business.photo_url) : null);
+  const cover = media.cover ?? (mainPhoto ? oldPhoto(mainPhoto) : null);
   const cg = coverGalleryText(locale);
   const kindLine = BUSINESS_TYPES.find((b) => b.id === business.business_type)?.[locale];
   const place = [business.location, business.base_region].filter(Boolean).join(', ');
@@ -142,7 +144,7 @@ async function Content({ params, searchParams, t, locale }: PageProps<'/[lang]/b
             </div>
           </section>
         )}
-        {galleryOn && business.is_sample && <PhotoCredits urls={[business.photo_url, ...media.gallery.map((p) => p.url)]} locale={locale} />}
+        {galleryOn && business.is_sample && <PhotoCredits urls={[mainPhoto, ...media.gallery.map((p) => p.url)]} locale={locale} />}
       </div>
 
       <aside id="ask" className="card h-fit scroll-mt-28">

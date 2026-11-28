@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { MEDIA_COLUMNS, isRateLimited, mediaPublicUrl, reportErrorCode, type MediaItem, type ReportErrorCode, type ReportReason } from '@kwetuly/shared';
+import { MEDIA_COLUMNS, isRateLimited, mediaPublicUrl, reportErrorCode, shownOldPhotos, type MediaItem, type ReportErrorCode, type ReportReason } from '@kwetuly/shared';
 import { useFeatureOn } from './features';
 import { supabase } from './supabase';
 
@@ -7,7 +7,8 @@ import { supabase } from './supabase';
 // apps/web/src/lib/profile-media.ts: row level security gives only shown photos ('live' or
 // 'checked') of approved guides and businesses, never removed ones. Old business photos
 // (providers.photos) come after the media photos; the database keeps that list clean (a copied photo
-// leaves it, a removed or hidden one leaves it and is blocked).
+// leaves it, a removed or hidden one leaves it and is blocked). Old photo links are rebuilt from the
+// `avatars` object name at this project's address, never taken as stored (security N2).
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL!;
 
@@ -34,6 +35,9 @@ const shown = (m: MediaItem): ShownPhoto => ({
 
 export const oldPhoto = (url: string): ShownPhoto => ({ id: null, url, thumbUrl: url, width: null, height: null, placeholder: null });
 
+/** Old photo links a screen may show (see shownOldPhotos in packages/shared/src/reports.ts). */
+export const oldPhotoLinks = (urls: (string | null | undefined)[], isSample: boolean) => shownOldPhotos(urls, SUPABASE_URL, isSample);
+
 async function loadProfileMedia(kind: 'guide' | 'provider', id: string): Promise<ProfileMedia> {
   const { data, error } = await supabase
     .from('media')
@@ -55,7 +59,7 @@ async function loadProfileMedia(kind: 'guide' | 'provider', id: string): Promise
  * look, so a photo copied into `media` still shows when the switch is off. If the media photos cannot
  * be read, the old photos still show (QA M7).
  */
-export function useProfileMedia(kind: 'guide' | 'provider', id: string | undefined, oldPhotos: string[] = []): { on: boolean; media: ProfileMedia } {
+export function useProfileMedia(kind: 'guide' | 'provider', id: string | undefined, oldPhotos: string[] = [], isSample = false): { on: boolean; media: ProfileMedia } {
   const on = useFeatureOn('cover_gallery');
   const query = useQuery({
     queryKey: ['profile-media', kind, id],
@@ -65,7 +69,7 @@ export function useProfileMedia(kind: 'guide' | 'provider', id: string | undefin
   });
   const loaded = query.data ?? { cover: null, gallery: [] };
   if (kind === 'guide' && !on) return { on, media: { cover: null, gallery: [] } };
-  return { on, media: { cover: loaded.cover, gallery: [...loaded.gallery, ...oldPhotos.map(oldPhoto)].slice(0, 12) } };
+  return { on, media: { cover: loaded.cover, gallery: [...loaded.gallery, ...oldPhotoLinks(oldPhotos, isSample).map(oldPhoto)].slice(0, 12) } };
 }
 
 /** "Report" on a photo. The database checks the photo is shown, the reason, the note and the limit. */

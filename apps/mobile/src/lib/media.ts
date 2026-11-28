@@ -126,4 +126,8 @@ export async function removeMedia(id: string) {
   if (error || !data) fail(error?.message);
   await removeFiles(data!.bucket, data!.paths);
   await removeFiles(data!.staging, data!.paths);
+  // S6 (N3): a photo copied from the old business photos also loses its blocked original in `avatars`
+  // (null for every other photo). If this fails, the hourly media sweep deletes it.
+  const { data: original } = await supabase.rpc('my_media_original', { p_id: id });
+  if (typeof original === 'string' && original) await removeFiles('avatars', [original]);
 }

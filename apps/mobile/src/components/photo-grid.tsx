@@ -61,7 +61,7 @@ export function CoverPhoto({ cover, label, name }: { cover: ShownPhoto; label: s
     <>
       <Pressable accessibilityRole="imagebutton" accessibilityLabel={label} onPress={() => setOpen(true)}>
         <Image
-          source={{ uri: cover.url }}
+          source={{ uri: cover.thumbUrl }}
           contentFit="cover"
           contentPosition="center"
           style={{ width: '100%', aspectRatio: 2, borderRadius: radius.media, backgroundColor: cover.placeholder ?? colors.fill }}

@@ -64,7 +64,7 @@ export function PhotoGrid({ photos, ...shared }: Shared & { photos: ShownPhoto[]
   );
 }
 
-/** The cover photo of the header; opens the viewer with "Report" (QA M2). */
+/** The cover photo of the header: the thumbnail here, the full photo only in the viewer (QA N6); opens the viewer with "Report" (QA M2). */
 export function CoverPhoto({ cover, alt, ...shared }: Shared & { cover: ShownPhoto; alt: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -75,7 +75,7 @@ export function CoverPhoto({ cover, alt, ...shared }: Shared & { cover: ShownPho
         className="relative block aspect-[2/1] w-full overflow-hidden rounded-[5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-forest sm:aspect-[3/1]"
         style={{ backgroundColor: cover.placeholder ?? 'var(--color-surface, #f3f1ec)' }}
       >
-        <Image src={cover.url} alt={alt} fill priority sizes="(max-width: 1024px) 100vw, 640px" unoptimized={!!cover.id} className="object-cover object-center" />
+        <Image src={cover.thumbUrl} alt={alt} fill priority sizes="(max-width: 1024px) 100vw, 640px" unoptimized={!!cover.id} className="object-cover object-center" />
       </button>
       {open && <Viewer photos={[cover]} start={0} {...shared} onClose={() => setOpen(false)} />}
     </>

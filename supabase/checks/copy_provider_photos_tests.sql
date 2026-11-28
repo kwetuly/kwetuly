@@ -5,6 +5,7 @@
 -- "FAIL: ...". The last line prints "all passed". Storage objects are rows with made-up sizes.
 -- QA H1: ids from the private copy table are read into temp tables as postgres first; the service and
 -- client roles never read private tables. QA M8: every count is limited to the made-up ids.
+-- The storage address is set to a made-up one for this run only (rolled back at the end).
 
 begin;
 
@@ -40,20 +41,46 @@ language sql as $$
   values (p_bucket, p_name, null, jsonb_build_object('size', p_size, 'mimetype', p_type, 'cacheControl', p_cache));
 $$;
 
--- An `avatars` link of owner a1 in the form the website and app write.
+-- An `avatars` link of owner a1 in the form the website and app write, at the made-up address.
 create function pg_temp.url(p_file text) returns text language sql immutable as $$
   select 'https://abcdefghijklmnopqrst.supabase.co/storage/v1/object/public/avatars/a1a1a1a1-0000-4000-8000-0000000000a1/' || p_file;
 $$;
-
-grant execute on function pg_temp.expect_error(text, text, text) to anon, authenticated, service_role;
-grant execute on function pg_temp.check(boolean, text) to anon, authenticated, service_role;
-grant execute on function pg_temp.url(text) to anon, authenticated, service_role;
 
 -- line ids and the media ids the test "writes" for them (filled as postgres)
 create temp table t_lines (k text primary key, id uuid, media uuid default gen_random_uuid()) on commit drop;
 grant all on t_lines to anon, authenticated, service_role;
 create temp table t_out (k text primary key, v text) on commit drop;
 grant all on t_out to anon, authenticated, service_role;
+-- line ids the service has leased in this run
+create temp table t_leased (id uuid primary key) on commit drop;
+grant all on t_leased to service_role;
+
+-- QA N3: leases (as the service) until every line in p_keys is leased; other lines on a test project
+-- may come first. Lines in p_keys are first forgotten, so a line can be leased again after a failure.
+create function pg_temp.lease(p_keys text[]) returns void language plpgsql as $$
+declare
+  v_got int;
+  v_rounds int := 0;
+begin
+  delete from t_leased where id in (select l.id from t_lines l where l.k = any (p_keys));
+  loop
+    exit when not exists (select 1 from t_lines l where l.k = any (p_keys) and l.id not in (select id from t_leased));
+    with got as (select x.copy_id from public.svc_provider_photo_copy_list(20) x),
+         ins as (insert into t_leased (id) select copy_id from got on conflict do nothing)
+    select count(*) into v_got from got;
+    v_rounds := v_rounds + 1;
+    if v_got = 0 or v_rounds > 500 then
+      raise exception 'FAIL: could not lease %', p_keys;
+    end if;
+  end loop;
+end $$;
+
+grant execute on function pg_temp.expect_error(text, text, text) to anon, authenticated, service_role;
+grant execute on function pg_temp.check(boolean, text) to anon, authenticated, service_role;
+grant execute on function pg_temp.url(text) to anon, authenticated, service_role;
+grant execute on function pg_temp.lease(text[]) to service_role;
+
+update private.settings set value = 'https://abcdefghijklmnopqrst.supabase.co' where key = 'storage_public_url';
 
 insert into auth.users (id, email, aud, role, raw_user_meta_data)
 values ('a1a1a1a1-0000-4000-8000-0000000000a1', 'cp-owner@example.test', 'authenticated', 'authenticated', '{}'),
@@ -63,21 +90,34 @@ where id in ('a1a1a1a1-0000-4000-8000-0000000000a1', 'c3c3c3c3-0000-4000-8000-00
 update public.profiles set role = 'admin' where id = 'c3c3c3c3-0000-4000-8000-0000000000c3';
 
 -- Shape --------------------------------------------------------------------------------------
-select pg_temp.check(pg_temp.url('business-extra-1700000000001.jpg') is not null
-                     and private.avatars_object_name(pg_temp.url('business-extra-1700000000001.jpg'), 'a1a1a1a1-0000-4000-8000-0000000000a1')
+select pg_temp.check(private.avatars_object_name(pg_temp.url('business-extra-1700000000001.jpg'), 'a1a1a1a1-0000-4000-8000-0000000000a1')
                          = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000001.jpg', 'object name of an own link');
 select pg_temp.check(private.avatars_object_name(pg_temp.url('business-extra-1700000000001.jpg') || '?v=1', 'a1a1a1a1-0000-4000-8000-0000000000a1') is null, 'a query string is not our form');
 select pg_temp.check(private.avatars_object_name(pg_temp.url('business-extra-1700000000001.jpg'), 'c3c3c3c3-0000-4000-8000-0000000000c3') is null, 'another person''s folder');
 select pg_temp.check(private.avatars_object_name('https://abcdefghijklmnopqrst.supabase.co/storage/v1/object/public/sample-media/x.jpg', 'a1a1a1a1-0000-4000-8000-0000000000a1') is null, 'another bucket');
+select pg_temp.check(private.avatars_object_name(replace(pg_temp.url('business-extra-1700000000001.jpg'), 'abcdefghijklmnopqrst', 'otherprojectrefxxxxx'), 'a1a1a1a1-0000-4000-8000-0000000000a1') is null,
+                     'another project''s address (N2)');
+select pg_temp.check(public.storage_public_url() = 'https://abcdefghijklmnopqrst.supabase.co', 'storage_public_url gives the set address');
+select pg_temp.check(has_function_privilege('anon', 'public.storage_public_url()', 'execute'), 'screens may read the address');
 select pg_temp.check(not has_function_privilege('anon', 'public.svc_provider_photo_copy_list(int)', 'execute')
                      and not has_function_privilege('authenticated', 'public.svc_provider_photo_copy_done(uuid, uuid, text, int, int)', 'execute')
-                     and not has_function_privilege('authenticated', 'public.svc_provider_photo_copy_fail(uuid, text)', 'execute'),
+                     and not has_function_privilege('authenticated', 'public.svc_provider_photo_copy_fail(uuid, text)', 'execute')
+                     and not has_function_privilege('authenticated', 'public.svc_media_sweep_list(int)', 'execute'),
                      'only the service runs svc_ functions');
+select pg_temp.check(not has_function_privilege('authenticated', 'private.avatars_object_name(text, uuid)', 'execute')
+                     and not has_function_privilege('authenticated', 'private.avatar_object_exists(text)', 'execute')
+                     and not has_function_privilege('authenticated', 'private.avatar_object_blocked(text)', 'execute')
+                     and has_function_privilege('authenticated', 'private.provider_photo_link_ok(text, uuid, boolean)', 'execute')
+                     and has_function_privilege('authenticated', 'private.provider_photo_object_blocked(text)', 'execute')
+                     and not has_function_privilege('anon', 'private.provider_photo_link_ok(text, uuid, boolean)', 'execute'),
+                     'signed-in users get only the two yes/no helpers (N6)');
 select pg_temp.check(not has_table_privilege('authenticated', 'private.provider_photo_copies', 'select')
-                     and not has_table_privilege('authenticated', 'private.blocked_avatar_objects', 'select'), 'private tables closed');
+                     and not has_table_privilege('authenticated', 'private.blocked_avatar_objects', 'select')
+                     and not has_table_privilege('authenticated', 'private.settings', 'select'), 'private tables closed');
 
--- Businesses: e1 (approved, three old photos: two of ours and one other link), e2 (sample),
--- e3 (approved, already 12 gallery photos), e4 (pending). Made as postgres (trusted, guard passes).
+-- Businesses: e1 (approved, three old photos: two of ours and one other link, and a main photo),
+-- e2 (sample), e3 (approved, already 12 gallery photos, no main photo), e4 (pending).
+-- Made as postgres (trusted, guard passes).
 insert into public.providers (id, owner_id, business_name, base_region, business_type, verification_status, photos, photo_url)
 values ('e1e1e1e1-0000-4000-8000-0000000000e1', 'a1a1a1a1-0000-4000-8000-0000000000a1', 'CP test lodge', 'Arusha', 'lodge', 'approved',
         array[pg_temp.url('business-extra-1700000000001.jpg'), pg_temp.url('business-extra-1700000000002.jpg'), 'https://example.test/elsewhere.jpg'],
@@ -89,8 +129,9 @@ values ('e1e1e1e1-0000-4000-8000-0000000000e1', 'a1a1a1a1-0000-4000-8000-0000000
 insert into public.providers (id, owner_id, business_name, base_region, business_type, verification_status, photos, is_sample)
 values ('e2e2e2e2-0000-4000-8000-0000000000e2', 'c3c3c3c3-0000-4000-8000-0000000000c3', 'CP sample lodge', 'Moshi', 'lodge', 'approved',
         array['https://example.test/sample.jpg'], true);
-insert into public.media (owner_id, subject_kind, subject_id, field, path, thumb_path, mime, bytes, width, height, state, consent_version, consented_at, finished_at)
-select 'a1a1a1a1-0000-4000-8000-0000000000a1', 'provider', 'e3e3e3e3-0000-4000-8000-0000000000e3', 'gallery',
+-- QA N1: the row id is the id in its path.
+insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, mime, bytes, width, height, state, consent_version, consented_at, finished_at)
+select x.id, 'a1a1a1a1-0000-4000-8000-0000000000a1', 'provider', 'e3e3e3e3-0000-4000-8000-0000000000e3', 'gallery',
        'a1a1a1a1-0000-4000-8000-0000000000a1/' || x.id || '.webp', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || x.id || '-thumb.webp',
        'image/webp', 1000, 800, 600, 'live', 'photo-consent-2026-11', now(), now()
 from (select gen_random_uuid() as id from generate_series(1, 12)) x;
@@ -98,17 +139,21 @@ from (select gen_random_uuid() as id from generate_series(1, 12)) x;
 -- 1. Lines: queued by the trigger, safe to fill twice ---------------------------------------
 select private.provider_photo_copies_fill();
 select private.provider_photo_copies_fill();
-select pg_temp.check((select count(*) = 3 from private.provider_photo_copies where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1'),
-                     'three lines for e1, filling twice adds nothing');
+select pg_temp.check((select count(*) = 4 from private.provider_photo_copies where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1'),
+                     'four lines for e1 (three photos and the main photo), filling twice adds nothing');
 select pg_temp.check((select state = 'skipped' and reason = 'not_our_storage' and object_name is null from private.provider_photo_copies
                       where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and source_url = 'https://example.test/elsewhere.jpg'),
                      'a link that is not ours is skipped');
+select pg_temp.check((select state = 'main' and reason is null from private.provider_photo_copies
+                      where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and position = 0),
+                     'the main photo is a ''main'' line, never copied (QA N5)');
 select pg_temp.check((select count(*) = 0 from private.provider_photo_copies where provider_id = 'e2e2e2e2-0000-4000-8000-0000000000e2'),
                      'sample businesses are not copied');
 insert into t_lines (k, id)
 select 'one', id from private.provider_photo_copies where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and position = 1
 union all select 'two', id from private.provider_photo_copies where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and position = 2
 union all select 'other', id from private.provider_photo_copies where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and position = 3
+union all select 'main', id from private.provider_photo_copies where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and position = 0
 union all select 'full', id from private.provider_photo_copies where provider_id = 'e3e3e3e3-0000-4000-8000-0000000000e3';
 
 -- 2. Owners add only their own links, never with tricks --------------------------------------
@@ -122,50 +167,78 @@ select pg_temp.expect_error($q$update public.providers set photo_url = 'https://
   'owner points at another person''s folder', 'photo_not_allowed');
 select pg_temp.expect_error($q$update public.providers set photos = photos || array[pg_temp.url('business-extra-1700000000003.jpg')] where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'$q$,
   'owner links a file that is not in avatars', 'photo_not_allowed');
+-- N1: with no main photo (photo_url null from the start) the checks still run.
+select pg_temp.expect_error($q$update public.providers set photos = photos || array['https://example.test/new.jpg'] where id = 'e3e3e3e3-0000-4000-8000-0000000000e3'$q$,
+  'owner adds a link elsewhere on a business with no main photo', 'photo_not_allowed');
+select pg_temp.expect_error($q$update public.providers set photo_url = pg_temp.url('business-1700000000077.jpg') where id = 'e3e3e3e3-0000-4000-8000-0000000000e3'$q$,
+  'owner sets a main photo that is not in avatars', 'photo_not_allowed');
+-- Links already there may stay (none of them is blocked yet).
+update public.providers set photos = photos where id = 'e3e3e3e3-0000-4000-8000-0000000000e3';
 reset role;
-select pg_temp.put('avatars', 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000003.jpg', 50000, 'image/jpeg');
 select pg_temp.put('avatars', 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000001.jpg', 50000, 'image/jpeg');
+select pg_temp.put('avatars', 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000003.jpg', 50000, 'image/jpeg');
+select pg_temp.put('avatars', 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000004.jpg', 50000, 'image/jpeg');
+-- The main photo's file exists too, so refusing it later is about the block, not a missing file.
+select pg_temp.put('avatars', 'a1a1a1a1-0000-4000-8000-0000000000a1/business-1700000000000.jpg', 50000, 'image/jpeg');
 set local role authenticated;
--- Keeping the old links and adding a correct one works; the new photo is queued at once.
-update public.providers set photos = photos || array[pg_temp.url('business-extra-1700000000003.jpg')] where id = 'e1e1e1e1-0000-4000-8000-0000000000e1';
+-- Keeping the old links and adding correct ones works; the new photos are queued at once.
+update public.providers set photos = photos || array[pg_temp.url('business-extra-1700000000003.jpg'), pg_temp.url('business-extra-1700000000004.jpg')]
+where id = 'e1e1e1e1-0000-4000-8000-0000000000e1';
 reset role;
-select pg_temp.check((select state = 'waiting' from private.provider_photo_copies
-                      where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and object_name like '%1700000000003.jpg'), 'a new photo is queued at once');
+select pg_temp.check((select count(*) = 2 from private.provider_photo_copies
+                      where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and state = 'waiting'
+                        and (object_name like '%1700000000003.jpg' or object_name like '%1700000000004.jpg')), 'new photos are queued at once');
 insert into t_lines (k, id) select 'three', id from private.provider_photo_copies
 where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and object_name like '%1700000000003.jpg';
+insert into t_lines (k, id) select 'four', id from private.provider_photo_copies
+where provider_id = 'e1e1e1e1-0000-4000-8000-0000000000e1' and object_name like '%1700000000004.jpg';
 
--- Files the Edge Function would write for 'one' (fine), 'two' (thumbnail too big), 'full'.
-select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '.jpg', 50000, 'image/jpeg') from t_lines where k in ('one', 'full');
-select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '-thumb.jpg', 50000, 'image/jpeg') from t_lines where k in ('one', 'full');
+-- Files the Edge Function would write for 'one' and 'four' (fine), 'two' (thumbnail too big), 'full'.
+select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '.jpg', 50000, 'image/jpeg') from t_lines where k in ('one', 'four', 'full');
+select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '-thumb.jpg', 50000, 'image/jpeg') from t_lines where k in ('one', 'four', 'full');
 select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '.jpg', 400000, 'image/jpeg') from t_lines where k = 'two';
 select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '-thumb.jpg', 400000, 'image/jpeg') from t_lines where k = 'two';
+-- For 'two' later: files named .webp that are really JPEGs.
+select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '.webp', 50000, 'image/jpeg') from t_lines where k = 'two';
+select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '-thumb.webp', 50000, 'image/jpeg') from t_lines where k = 'two';
 
 -- 3. The service: lease, copy, skip, try again ---------------------------------------------
 set local role service_role;
-select pg_temp.check((select count(*) = 4 from public.svc_provider_photo_copy_list(20) l where l.copy_id in (select id from t_lines)),
-                     'waiting lines of e1 and e3 are leased (other links never)');
+select pg_temp.lease(array['one', 'two', 'full', 'three', 'four']);
+select pg_temp.check((select count(*) = 0 from t_leased where id in (select id from t_lines where k in ('other', 'main'))),
+                     'other links and the main photo are never leased');
 select pg_temp.check((select count(*) = 0 from public.svc_provider_photo_copy_list(20) l where l.copy_id in (select id from t_lines)),
                      'a second run does not get leased lines');
 select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 800) from t_lines where k = 'one') = 'copied', 'first photo copied');
 select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 800) from t_lines where k = 'one') = 'not_waiting', 'copying again does nothing');
+select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 800) from t_lines where k = 'four') = 'copied', 'second photo copied');
 select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 800) from t_lines where k = 'two') = 'thumb_too_big', 'thumbnail over 300 KB is skipped');
 select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 800) from t_lines where k = 'full') = 'too_many', 'never more than 12 gallery photos');
--- No files: a write failure is tried again (stays waiting), the third failure skips.
+-- No files: a write failure is tried again (stays waiting, lease ends), the third failure skips.
 select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 800) from t_lines where k = 'three') = 'write_failed', 'no stored files');
+select pg_temp.expect_error($q$select public.svc_provider_photo_copy_fail((select id from t_lines where k = 'three'), 'download_failed')$q$,
+  'fail a waiting line that is not leased (N6, QA N7)', 'not leased');
+select pg_temp.lease(array['three']);
 select pg_temp.check((select public.svc_provider_photo_copy_fail(id, 'download_failed') from t_lines where k = 'three') = 'waiting', 'second failure still waiting');
+select pg_temp.lease(array['three']);
 select pg_temp.check((select public.svc_provider_photo_copy_fail(id, 'download_failed') from t_lines where k = 'three') = 'skipped', 'third failure skips');
 select pg_temp.expect_error($q$select public.svc_provider_photo_copy_fail((select id from t_lines where k = 'three'), 'download_failed')$q$, 'fail a line that is not waiting', 'not waiting');
 select pg_temp.expect_error($q$select public.svc_provider_photo_copy_fail((select id from t_lines where k = 'one'), 'made_up')$q$, 'unknown reason', 'Unknown reason');
 reset role;
 
-select pg_temp.check((select state = 'live' and is_main and field = 'gallery' and subject_kind = 'provider' from public.media
+select pg_temp.check((select state = 'live' and is_main and field = 'gallery' and subject_kind = 'provider'
+                             and consent_version = 'import-provider-photos-2026-12' from public.media
                       where id = (select media from t_lines where k = 'one')), 'copied photo is a live gallery photo and the main one');
+select pg_temp.check((select state = 'live' and not is_main from public.media where id = (select media from t_lines where k = 'four')),
+                     'the second copied photo is not the main one');
 select pg_temp.check((select reason = 'thumb_too_big' from private.provider_photo_copies where id = (select id from t_lines where k = 'two')), 'reason recorded');
 select pg_temp.check((select tries = 3 and reason = 'download_failed' from private.provider_photo_copies where id = (select id from t_lines where k = 'three')), 'three tries recorded');
 select pg_temp.check((select not (pg_temp.url('business-extra-1700000000001.jpg') = any (photos)) and pg_temp.url('business-extra-1700000000002.jpg') = any (photos)
                       from public.providers where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'), 'a copied link leaves providers.photos; others stay');
+select pg_temp.check((select photo_url = pg_temp.url('business-1700000000000.jpg') from public.providers where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'),
+                     'copying never clears the main photo (N5)');
 
--- 4. Admin: status needs a two-step session; try again; hide --------------------------------
+-- 4. Admin: status needs a two-step session; lists; try again; hide --------------------------
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
 select pg_temp.expect_error($q$select * from public.admin_provider_photo_copy_status()$q$, 'anon reads the copy status');
@@ -176,17 +249,54 @@ select pg_temp.expect_error($q$select * from public.admin_provider_photo_copy_st
 reset role;
 select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000000c3","role":"authenticated","aal":"aal2"}', true);
 set local role authenticated;
-select pg_temp.check((select copied >= 1 and skipped >= 4 from public.admin_provider_photo_copy_status()), 'status counts');
+select pg_temp.check((select copied >= 2 and skipped >= 4 from public.admin_provider_photo_copy_status()), 'status counts');
 select pg_temp.check((select count(*) >= 4 from public.admin_provider_photo_lines('skipped', 500) l where l.id in (select id from t_lines)), 'skipped lines listed');
+select pg_temp.check(exists (select 1 from public.admin_provider_photo_lines('main', 500) l where l.id = (select id from t_lines where k = 'main')),
+                     'the main photo is listed for the admin (QA N5)');
+select pg_temp.expect_error($q$select * from public.admin_provider_photo_lines('made_up', 10)$q$, 'unknown state (N6)', 'Unknown state');
 select public.admin_provider_photo_retry(id) from t_lines where k = 'two';
 select pg_temp.expect_error($q$select public.admin_provider_photo_retry((select id from t_lines where k = 'other'))$q$, 'a link that is not ours cannot be tried again', 'cannot be tried again');
-insert into t_out (k, v) select 'hidden', public.admin_provider_photo_hide(id) from t_lines where k = 'other';
+select pg_temp.expect_error($q$select public.admin_provider_photo_hide((select id from t_lines where k = 'one'))$q$, 'a copied photo is not hidden here', 'cannot be hidden now');
+insert into t_out (k, v) select 'hidden_other', coalesce(public.admin_provider_photo_hide(id), '(null)') from t_lines where k = 'other';
+insert into t_out (k, v) select 'hidden_main', public.admin_provider_photo_hide(id) from t_lines where k = 'main';
 reset role;
 select pg_temp.check((select state = 'waiting' and tries = 0 from private.provider_photo_copies where id = (select id from t_lines where k = 'two')), 'try again makes it waiting');
 select pg_temp.check((select not ('https://example.test/elsewhere.jpg' = any (photos)) from public.providers where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'),
                      'hide takes the link off the page');
+select pg_temp.check((select v = '(null)' from t_out where k = 'hidden_other'), 'hiding a link that is not ours gives no object to delete');
+select pg_temp.check((select v = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-1700000000000.jpg' from t_out where k = 'hidden_main'),
+                     'hiding our own object gives its name to delete');
+select pg_temp.check((select photo_url is null from public.providers where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'), 'hiding the main photo clears photo_url');
+select pg_temp.check(exists (select 1 from private.blocked_avatar_objects
+                             where name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-1700000000000.jpg' and reason = 'hidden'), 'a hidden object is blocked');
+select pg_temp.check((select state = 'hidden' from private.provider_photo_copies where id = (select id from t_lines where k = 'main')), 'the main line is hidden');
 
--- 5. Removed everywhere (H1, H2) -------------------------------------------------------------
+-- 4b. Bad size and wrong type on copy; a file type skip cannot be tried again (QA N9) ---------
+set local role service_role;
+select pg_temp.lease(array['two']);
+select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 0, 800) from t_lines where k = 'two') = 'bad_size', 'width 0 is skipped');
+reset role;
+select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000000c3","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select public.admin_provider_photo_retry(id) from t_lines where k = 'two';
+reset role;
+set local role service_role;
+select pg_temp.lease(array['two']);
+select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 5000) from t_lines where k = 'two') = 'bad_size', 'height over 4000 is skipped');
+reset role;
+set local role authenticated;
+select public.admin_provider_photo_retry(id) from t_lines where k = 'two';
+reset role;
+set local role service_role;
+select pg_temp.lease(array['two']);
+select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'webp', 1200, 800) from t_lines where k = 'two') = 'file_type', 'a .webp file that is a JPEG is skipped');
+reset role;
+set local role authenticated;
+select pg_temp.expect_error($q$select public.admin_provider_photo_retry((select id from t_lines where k = 'two'))$q$, 'a file type skip cannot be tried again', 'cannot be tried again');
+reset role;
+select pg_temp.check((select count(*) = 0 from public.media where id = (select media from t_lines where k = 'two')), 'no media row for a skipped photo');
+
+-- 5. Removed everywhere (H1, H2, N3) ---------------------------------------------------------
 -- The main photo (photo_url) is the same file as 'one' for this check.
 update public.providers set photo_url = pg_temp.url('business-extra-1700000000001.jpg') where id = 'e1e1e1e1-0000-4000-8000-0000000000e1';
 select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000000c3","role":"authenticated","aal":"aal2"}', true);
@@ -197,6 +307,27 @@ reset role;
 select pg_temp.check((select v = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000001.jpg' from t_out where k = 'original'), 'the original''s name comes back for deleting');
 select pg_temp.check(exists (select 1 from private.blocked_avatar_objects where name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000001.jpg'), 'the original is blocked');
 select pg_temp.check((select photo_url is null from public.providers where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'), 'the main photo link to it is gone too');
+
+-- The owner removes the other copied photo: blocked, unlinked, and the original's name comes back.
+update public.providers set photos = photos || array[pg_temp.url('business-extra-1700000000004.jpg')] where id = 'e1e1e1e1-0000-4000-8000-0000000000e1';
+select set_config('request.jwt.claims', '{"sub":"a1a1a1a1-0000-4000-8000-0000000000a1","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select pg_temp.check((select public.my_media_original(media) is null from t_lines where k = 'four'), 'no original before the photo is removed');
+select pg_temp.check((select cardinality(r.paths) = 2 from t_lines l cross join lateral public.remove_my_media(l.media) r where l.k = 'four'),
+                     'owner removes a copied photo');
+insert into t_out (k, v) select 'my_original', public.my_media_original(media) from t_lines where k = 'four';
+reset role;
+select pg_temp.check((select v = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000004.jpg' from t_out where k = 'my_original'),
+                     'the owner gets the original''s name to delete (N3)');
+select pg_temp.check(exists (select 1 from private.blocked_avatar_objects
+                             where name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000004.jpg' and reason = 'removed'),
+                     'the owner''s removed original is blocked');
+select pg_temp.check((select not (pg_temp.url('business-extra-1700000000004.jpg') = any (photos)) from public.providers where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'),
+                     'every link to the owner''s removed photo is gone');
+select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000000c3","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.check((select public.my_media_original(media) is null from t_lines where k = 'four'), 'my_media_original gives nothing to other people');
+reset role;
 
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
@@ -211,6 +342,17 @@ select pg_temp.expect_error($q$update public.providers set photos = photos || ar
   'owner adds the removed photo again', 'photo_not_allowed');
 select pg_temp.expect_error($q$update public.providers set photo_url = pg_temp.url('business-extra-1700000000001.jpg') where id = 'e1e1e1e1-0000-4000-8000-0000000000e1'$q$,
   'owner makes the removed photo the main photo', 'photo_not_allowed');
+select pg_temp.expect_error($q$update public.providers set photos = photos || array[pg_temp.url('business-extra-1700000000001.jpg')] where id = 'e3e3e3e3-0000-4000-8000-0000000000e3'$q$,
+  'owner adds the removed photo on a business with no main photo (N1)', 'photo_not_allowed');
+select pg_temp.expect_error($q$update public.providers set photo_url = pg_temp.url('business-1700000000000.jpg') where id = 'e3e3e3e3-0000-4000-8000-0000000000e3'$q$,
+  'owner uses a hidden photo as a main photo', 'photo_not_allowed');
+reset role;
+
+-- A trusted writer that leaves a blocked link in place: the owner's next change is refused until it goes.
+update public.providers set photos = photos || array[pg_temp.url('business-extra-1700000000001.jpg')] where id = 'e3e3e3e3-0000-4000-8000-0000000000e3';
+set local role authenticated;
+select pg_temp.expect_error($q$update public.providers set photos = photos where id = 'e3e3e3e3-0000-4000-8000-0000000000e3'$q$,
+  'a blocked link that is already there may not stay (N1)', 'photo_not_allowed');
 reset role;
 
 -- Even when a trusted writer puts the blocked object back on another business, the copier skips it.
@@ -222,6 +364,29 @@ select pg_temp.check((select state = 'skipped' and reason = 'blocked' from priva
 set local role service_role;
 select pg_temp.check((select count(*) = 0 from public.svc_provider_photo_copy_list(20) l where l.provider_id = 'e5e5e5e5-0000-4000-8000-0000000000e5'),
                      'the copier never gets a blocked object');
+
+-- 6. Blocked originals are deleted from avatars (N3) -----------------------------------------
+-- The hourly sweep lists blocked originals still in avatars, and only those.
+select pg_temp.check((select count(*) = 2 from public.svc_media_sweep_list(1000) s
+                      where s.bucket_id = 'avatars' and s.reason = 'blocked'
+                        and s.name in ('a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000001.jpg',
+                                       'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000004.jpg')),
+                     'the sweep lists both blocked originals');
+select pg_temp.check((select count(*) = 0 from public.svc_media_sweep_list(1000) s
+                      where s.bucket_id = 'avatars' and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000003.jpg'),
+                     'the sweep leaves an original that is not blocked');
+reset role;
+-- The admin delete policy (SQL cannot delete storage rows directly, so the policy and its helper).
+select pg_temp.check((select cmd = 'DELETE' and roles = array['authenticated']::name[]
+                             and qual like '%is_admin%' and qual like '%provider_photo_object_blocked%' and qual like '%avatars%'
+                      from pg_policies where schemaname = 'storage' and tablename = 'objects'
+                        and policyname = 'Avatars: admins delete blocked originals'),
+                     'admins may delete only blocked avatars objects');
+select set_config('request.jwt.claims', '{"sub":"c3c3c3c3-0000-4000-8000-0000000000c3","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.check(private.provider_photo_object_blocked('a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000001.jpg')
+                     and not private.provider_photo_object_blocked('a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000003.jpg'),
+                     'the policy helper says yes only for a blocked object');
 reset role;
 
 select 'all passed';
