@@ -15,7 +15,10 @@ import {
   REGIONS,
   SWITCHED_GUIDE_LINK_KINDS,
   canSendForChecking,
-  documentStatus,
+  guideDocumentsDone,
+  guideDocumentsText,
+  legacyUploads,
+  tanzaniaToday,
   guideSignupText,
   guideStatusText,
   isDisplayNameReservedError,
@@ -38,12 +41,13 @@ import {
   uploadsText,
   vipChange,
   vipHosting,
-  type DocumentStatus,
   type ProfileLinkKind,
 } from '@kwetuly/shared';
 import { StepProgress } from '@/components/step-progress';
 import { BookingLinkEntry } from '@/components/booking-link';
 import { MediaField } from '@/components/media-field';
+import { DocumentField } from '@/components/document-field';
+import { loadMyGuideDocuments } from '@/lib/documents';
 import { ProfileLinksEntry } from '@/components/profile-links-entry';
 import { PhotosEntry } from '@/components/photos-entry';
 import { listMyPackages, setPackagesStatus } from '@/lib/packages';
@@ -125,26 +129,6 @@ function ProfileStrength({ input, t, tripsLabel }: { input: Parameters<typeof pr
   );
 }
 
-// One private document: its review status and a button to pick a new photo of it.
-function DocumentRow({ label, status, picked, onPick, t }: { label: string; status: DocumentStatus; picked: boolean; onPick: () => void; t: Translations }) {
-  const c = t.checks;
-  const { type } = useType();
-  const badge: Record<DocumentStatus, { text: string; tone: 'mint' | 'sand' | 'neutral' | 'gold' }> = {
-    checked: { text: c.statusChecked, tone: 'mint' },
-    waiting: { text: c.statusWaiting, tone: 'sand' },
-    missing: { text: c.statusMissing, tone: 'neutral' },
-    expired: { text: c.statusExpired, tone: 'gold' },
-  };
-  return (
-    <View style={{ gap: space.sm }}>
-      <Text style={type.label}>{label}</Text>
-      <Badge label={picked ? c.statusWaiting : badge[status].text} tone={picked ? 'sand' : badge[status].tone} />
-      {/* A check icon once a new photo is picked (instead of a "✓" character). */}
-      <Button title={label} icon={picked ? GLYPHS.check : GLYPHS.attach} variant="outline" size="md" onPress={onPick} />
-    </View>
-  );
-}
-
 // Create or edit the guide profile in six short steps, the same fields and rules as the website editor.
 export default function ProfileEditScreen() {
   const { t, locale } = useI18n();
@@ -156,6 +140,8 @@ export default function ProfileEditScreen() {
   const queryClient = useQueryClient();
   const mine = useQuery({ queryKey: ['my-guide', userId], queryFn: () => getMyGuide(userId!), enabled: !!userId });
   const guideId = mine.data?.guide?.id;
+  // Step 3: the guide's own documents (person_documents, S9). Each one is saved as soon as it is sent.
+  const myDocuments = useQuery({ queryKey: ['my-guide-documents', userId], queryFn: () => loadMyGuideDocuments(userId!), enabled: !!userId && !!guideId });
   // Step 4 "your trips": packages sent for checking or approved (same key as My packages, so it refreshes).
   const packages = useQuery({ queryKey: ['my-packages', guideId], queryFn: () => listMyPackages(guideId!), enabled: !!guideId });
   const tripCount = (packages.data ?? []).filter((p) => p.status === 'pending' || p.status === 'approved').length;
@@ -218,9 +204,6 @@ export default function ProfileEditScreen() {
     kinapa_tanapa_id: '',
   });
   const [photo, setPhoto] = useState<Upload | null>(null);
-  const [idDocument, setIdDocument] = useState<Upload | null>(null);
-  const [licenceDocument, setLicenceDocument] = useState<Upload | null>(null);
-  const [firstAidDocument, setFirstAidDocument] = useState<Upload | null>(null);
   const params = useLocalSearchParams<{ step?: string }>();
   const [step, setStep] = useState<number | null>(() => {
     const n = Number(params.step);
@@ -344,7 +327,7 @@ export default function ProfileEditScreen() {
           call_topics: f.call_topics,
         },
         { phone, whatsapp_number: whatsapp, registration_number: f.registration_number.trim() || null, kinapa_tanapa_id: f.kinapa_tanapa_id.trim() || null },
-        { photo: photo ?? undefined, idDocument: idDocument ?? undefined, licenceDocument: licenceDocument ?? undefined, firstAidDocument: firstAidDocument ?? undefined },
+        { photo: photo ?? undefined },
         links,
       );
       if (Object.keys(links).length > 0) {
@@ -354,9 +337,6 @@ export default function ProfileEditScreen() {
         await queryClient.invalidateQueries({ queryKey: ['guide-links'] });
       }
       setPhoto(null);
-      setIdDocument(null);
-      setLicenceDocument(null);
-      setFirstAidDocument(null);
       await queryClient.invalidateQueries({ queryKey: ['my-guide'] });
       setMessage({ tone: 'ok', text: d.saved });
       return true;
@@ -376,6 +356,8 @@ export default function ProfileEditScreen() {
 
   const status = guide?.verification_status;
   const details = mine.data?.details;
+  const documents = myDocuments.data ?? [];
+  const documentsDone = guideDocumentsDone(documents, details);
   // Strength counts what is saved; documents picked but not yet saved count too, so the bar moves as the guide works.
   const strengthInput = {
     photo_url: photo?.uri ?? guide?.photo_url,
@@ -386,9 +368,10 @@ export default function ProfileEditScreen() {
     regions: f.regions,
     years_experience: num(f.years_experience),
     phone: f.phone,
-    id_document_path: idDocument?.uri ?? details?.id_document_path,
-    license_document_path: licenceDocument?.uri ?? details?.license_document_path,
-    first_aid_document_path: firstAidDocument?.uri ?? details?.first_aid_document_path,
+    // Documents count from person_documents too (S9); the strength list only asks "is there one".
+    id_document_path: documentsDone.identity ? 'sent' : null,
+    license_document_path: documentsDone.licence ? 'sent' : null,
+    first_aid_document_path: documentsDone.firstAid ? 'sent' : null,
     trip_count: tripCount,
   };
 
@@ -399,8 +382,8 @@ export default function ProfileEditScreen() {
     guide: guide
       ? { display_name: f.display_name, base_region: f.base_region[0], languages: f.languages, photo_url: photo?.uri ?? guide.photo_url, headline: f.headline, specialties: f.specialties, bio: f.bio, call_enabled: f.call_enabled }
       : null,
-    idDocument: !!(idDocument ?? details?.id_document_path),
-    licenceDocument: !!(licenceDocument ?? details?.license_document_path),
+    idDocument: documentsDone.identity,
+    licenceDocument: documentsDone.licence,
     tripCount,
   });
   const progressLine = guideProgressLine(progress, locale);
@@ -634,27 +617,16 @@ export default function ProfileEditScreen() {
           <Muted>
             {t.checks.documentsNote} {t.checks.recheckNote}
           </Muted>
-          <DocumentRow
-            label={d.idDocument}
-            status={documentStatus(!!details?.id_document_path, guide?.identity_checked_at ?? null)}
-            picked={!!idDocument}
-            onPick={async () => setIdDocument((await pickImage(false)) ?? idDocument)}
-            t={t}
-          />
-          <DocumentRow
-            label={t.checks.licenceUpload}
-            status={documentStatus(!!details?.license_document_path, guide?.licence_checked_at ?? null)}
-            picked={!!licenceDocument}
-            onPick={async () => setLicenceDocument((await pickImage(false)) ?? licenceDocument)}
-            t={t}
-          />
-          <DocumentRow
-            label={t.checks.firstAidUpload}
-            status={documentStatus(!!details?.first_aid_document_path, guide?.first_aid_checked_at ?? null, guide?.first_aid_valid_until ?? null)}
-            picked={!!firstAidDocument}
-            onPick={async () => setFirstAidDocument((await pickImage(false)) ?? firstAidDocument)}
-            t={t}
-          />
+          {/* Many photos, each sent straight to the private verification bucket (S9). */}
+          {!guideId || !userId ? (
+            <Muted>{guideDocumentsText(locale).needSaveFirst}</Muted>
+          ) : myDocuments.isError ? (
+            <ScreenState error={myDocuments.error} onRetry={() => myDocuments.refetch()} />
+          ) : myDocuments.isLoading ? (
+            <ScreenState loading />
+          ) : (
+            <DocumentField userId={userId} documents={documents} legacy={legacyUploads(details, guide, documents)} today={tanzaniaToday()} queryKey={['my-guide-documents', userId]} />
+          )}
         </Card>
       )}
 

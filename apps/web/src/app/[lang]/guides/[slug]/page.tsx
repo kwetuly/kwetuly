@@ -7,19 +7,18 @@ import type { Locale } from '@/i18n/config';
 import Link from 'next/link';
 import { MessagesSquare, Video } from 'lucide-react';
 import { startConversation } from '../../messages/actions';
-import { CALL_TOPICS, EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, guideChecks, limitTexts, shownProfileLinks } from '@kwetuly/shared';
-import { getGuideBySlug, getGuidePackages, listGuides, listReviews, type Guide } from '@/lib/guides';
+import { CALL_TOPICS, EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, limitTexts, shownProfileLinks, statedCertificates } from '@kwetuly/shared';
+import { getGuideBySlug, getGuidePackages, getGuidePublicChecks, listGuides, listReviews, type Guide } from '@/lib/guides';
 import { GuidePackages } from '@/components/guide-packages';
 import { getCurrentUser } from '@/lib/auth';
 import { FinishSetup } from '@/components/finish-setup';
 import { topicName } from '@/lib/labels';
 import { GuideAvatar, GuideBadges, GuideCard, expertiseOf, languageName, specialtyName } from '@/components/guide-card';
 import { TrackView } from '@/components/recently-viewed';
-import { GuideCheckPills, GuideChecksSection } from '@/components/guide-checks';
+import { GuideCheckPills, GuideChecksSection, guideCheckedLines } from '@/components/guide-checks';
 import { Icon } from '@/components/icon';
 import { RatingSummary, Stars } from '@/components/stars';
 import { createClient } from '@/lib/supabase/server';
-import { today } from '@/lib/today';
 import { ShareButtons } from '@/components/share-buttons';
 import { LogEvent } from '@/components/analytics';
 import { JsonLd } from '@/components/json-ld';
@@ -79,7 +78,9 @@ async function Profile({
   const { slug } = await params;
   const guide = await getGuideBySlug(slug);
   if (!guide) notFound();
-  const [status, packages, user, linkRow, linksOn] = await Promise.all([searchParams, getGuidePackages(guide.id), getCurrentUser(), getGuideLinks(guide.id), profileLinksOn()]);
+  const [status, packages, user, linkRow, linksOn, publicChecks] = await Promise.all([searchParams, getGuidePackages(guide.id), getCurrentUser(), getGuideLinks(guide.id), profileLinksOn(), getGuidePublicChecks(guide.id)]);
+  // Green lines: what Kwetuly checked (old checks and person_documents checks, S9).
+  const checkLines = await guideCheckedLines(guide, publicChecks);
   // The guide's own links (slice S5). Instagram, Facebook and TikTok always show; website, Google and
   // YouTube only while feature.profile_links is on. The website sits below the "Ask" box, the rest in About.
   const links = shownProfileLinks(linkRow, GUIDE_LINK_KINDS.filter((kind) => linksOn || !SWITCHED_GUIDE_LINK_KINDS.includes(kind)));
@@ -97,12 +98,10 @@ async function Profile({
   ].filter((fact): fact is string => !!fact);
 
   // "Stated by the guide": the guide's own certificates, association and vehicle, and their expertise. A stated
-  // first-aid certificate is left out when Kwetuly's own first-aid check is current, so it shows once, as checked.
-  // The cached day (lib/today), not new Date(), so the page can still be prerendered.
-  const firstAidChecked = !guide.is_sample && guide.verification_status === 'approved' && guideChecks(guide, await today()).some((c) => c.id === 'firstAid');
+  // certificate that is already a green line (first aid, WFR or a checked course) is left out, so it shows once.
   const stated = {
     certificates: [
-      ...guide.certifications.filter((c) => !(firstAidChecked && /first[\s-]*aid|huduma ya kwanza/i.test(c))),
+      ...statedCertificates(guide.certifications, checkLines),
       ...(guide.association ? [t.profile.memberOf.replace('{association}', () => guide.association!)] : []),
       ...(guide.has_vehicle ? [t.profile.vehicle] : []),
     ],
@@ -159,7 +158,7 @@ async function Profile({
             {/* Check pills only for approved, non-sample guides (sample data never shows checks). */}
             {!guide.is_sample && guide.verification_status === 'approved' && (
               <div className="mt-2">
-                <GuideCheckPills guide={guide} t={t} />
+                <GuideCheckPills lines={checkLines} locale={locale} />
               </div>
             )}
           </div>
@@ -177,7 +176,7 @@ async function Profile({
         </section>
 
         {/* Facts first: what Kwetuly checked, then what the guide states about themselves. */}
-        <GuideChecksSection guide={guide} t={t} locale={locale} approved={guide.verification_status === 'approved' && !guide.is_sample} />
+        <GuideChecksSection lines={checkLines} t={t} locale={locale} approved={guide.verification_status === 'approved' && !guide.is_sample} />
 
         {(stated.certificates.length > 0 || stated.expertise.length > 0 || guide.female_guide) && (
           <section className="mt-8">

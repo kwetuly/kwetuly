@@ -62,6 +62,8 @@ const ERROR_TEXT: Record<string, string> = {
   date_needed: 'Please enter the valid-until date printed on the document.',
   reason_needed: 'Please choose a reason.',
   end_reason: 'Please give a reason (5 to 300 characters).',
+  classes: 'Driving classes: up to 12, each one capital letter with at most one digit (for example B, C1, D), separated by commas.',
+  classes_not_saved: 'The licence was accepted, but the driving classes were not saved. Please tell the tech team.',
   decided: 'This document has already been decided.',
   own_document: 'Another admin must review your own documents.',
   expired: 'This document has already expired, so it cannot be accepted.',
@@ -205,6 +207,13 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
                       </div>
                     )}
                     {d.kind === 'identity' && <p className="text-sm text-muted">Method: NIDA card image seen.</p>}
+                    {d.kind === 'driving_licence' && (
+                      <div>
+                        <label htmlFor={`classes-${d.id}`} className="label">Driving classes, as printed (optional)</label>
+                        <input id={`classes-${d.id}`} name="driving_classes" maxLength={60} placeholder="For example B, C1, D" pattern="[A-Za-z][0-9]?([\s,;]+[A-Za-z][0-9]?)*" className="field" aria-describedby={`classes-hint-${d.id}`} />
+                        <p id={`classes-hint-${d.id}`} className="mt-1 text-sm text-muted">Only Kwetuly sees these. They are never shown publicly.</p>
+                      </div>
+                    )}
                     <div>
                       <label htmlFor={`anote-${d.id}`} className="label">Note (optional, no numbers)</label>
                       <input id={`anote-${d.id}`} name="note" maxLength={300} className="field" />

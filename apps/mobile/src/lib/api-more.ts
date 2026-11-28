@@ -240,12 +240,16 @@ const slugify = (value: string) =>
 type Upload = { uri: string; mimeType: string };
 const EXTENSIONS: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
 
-/** Creates or updates the guide profile, with optional new photo and documents (same rules as the website). */
+/**
+ * Creates or updates the guide profile, with an optional new photo (same rules as the website).
+ * Documents are not saved here: sign-up step 3 sends each one to person_documents (lib/documents, S9),
+ * and the old guide_private.*_document_path columns are read-only for guides.
+ */
 export async function saveGuideProfile(
   userId: string,
   profile: Omit<MyGuide, 'id' | 'verification_status' | 'photo_url' | keyof GuideCheckFields> & { photo_url?: string | null },
   details: Omit<GuidePrivate, DocumentPath>,
-  uploads: { photo?: Upload; idDocument?: Upload; licenceDocument?: Upload; firstAidDocument?: Upload },
+  uploads: { photo?: Upload },
   /** Checked profile link columns (sign-up step 5, S8), written in the same row update as the profile. */
   links: Record<string, string | null> = {},
 ) {
@@ -268,24 +272,7 @@ export async function saveGuideProfile(
   check(error);
 
   const privateData: Record<string, string | null> = { guide_id: saved!.id, ...details };
-  // Private documents go to the verification bucket; a new one clears its public check until an admin looks again.
-  const documents: { upload?: Upload; prefix: string; column: DocumentPath; check: keyof GuideCheckFields }[] = [
-    { upload: uploads.idDocument, prefix: 'guide-id', column: 'id_document_path', check: 'identity_checked_at' },
-    { upload: uploads.licenceDocument, prefix: 'guide-licence', column: 'license_document_path', check: 'licence_checked_at' },
-    { upload: uploads.firstAidDocument, prefix: 'guide-first-aid', column: 'first_aid_document_path', check: 'first_aid_checked_at' },
-  ];
-  const cleared: Partial<Record<keyof GuideCheckFields, null>> = {};
-  for (const doc of documents) {
-    if (!doc.upload) continue;
-    const ext = EXTENSIONS[doc.upload.mimeType] ?? 'jpg';
-    const path = `${userId}/${doc.prefix}-${Date.now()}.${ext}`;
-    const { error: uploadError } = await supabase.storage.from('verification').upload(path, await bytesOf(doc.upload.uri), { contentType: doc.upload.mimeType, cacheControl: '0' });
-    check(uploadError);
-    privateData[doc.column] = path;
-    cleared[doc.check] = null;
-  }
   check((await supabase.from('guide_private').upsert(privateData)).error);
-  if (Object.keys(cleared).length > 0) check((await supabase.from('guides').update(cleared).eq('id', saved!.id)).error);
 }
 
 export type GuideCalls = { call_enabled: boolean; call_price_usd: number | null; call_minutes: number; call_topics: string[] };

@@ -11,14 +11,15 @@ import { useI18n } from '@/lib/i18n';
 import { useNeedsSetup, welcomeHref } from '@/lib/onboarding';
 import { expertiseOf, languageName, specialtyName } from '@/lib/labels';
 import { shareLink } from '@/lib/share';
-import { GuideChecksCard, useCheckLabels } from '@/components/guide-checks';
+import { GuideChecksCard, checkLineLabel, guideCheckedLines } from '@/components/guide-checks';
+import { getGuidePublicChecks } from '@/lib/documents';
 import { GuidePackages } from '@/components/guide-packages';
 import { PhotoCredits } from '@/components/sample-offer';
 import { getGuidePackages } from '@/lib/packages';
 import { ProfileLinks, ProfileWebsite } from '@/components/profile-links';
 import { getGuideLinks, profileLinksOn } from '@/lib/profile-links';
 
-import { EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, guideChecks, hasIdAndLicenceCheck, shownProfileLinks } from '@kwetuly/shared';
+import { EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, hasIdAndLicenceCheck, shownProfileLinks, statedCertificates } from '@kwetuly/shared';
 import { track } from '@/lib/analytics';
 import { brand, colors, layout, space, textSize } from '@/theme';
 import { useType } from '@/lib/use-type';
@@ -54,7 +55,8 @@ export default function GuideScreen() {
   useEffect(() => {
     if (guideSlug) track(EVENTS.guideViewed, { guide: guideSlug, locale });
   }, [guideSlug, locale]);
-  const checkLabels = useCheckLabels(guide.data ?? { identity_checked_at: null, licence_checked_at: null, first_aid_checked_at: null, first_aid_valid_until: null });
+  // What Kwetuly checked (S9): only kind, title and date come back (public.guide_public_checks).
+  const publicChecks = useQuery({ queryKey: ['guide-checks', guide.data?.id], queryFn: () => getGuidePublicChecks(guide.data!.id), enabled: !!guide.data });
 
   const needsSetup = useNeedsSetup();
   if (!guide.data) {
@@ -79,9 +81,9 @@ export default function GuideScreen() {
   const dateFormat = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' });
 
   const approved = g.verification_status === 'approved';
-  // A stated first-aid certificate is left out here when Kwetuly's own first-aid check is current: it shows once, in the checks card.
-  const firstAidChecked = !g.is_sample && approved && guideChecks(g).some((c) => c.id === 'firstAid');
-  const certificates = g.certifications.filter((c) => !(firstAidChecked && /first[\s-]*aid|huduma ya kwanza/i.test(c)));
+  const checkLines = guideCheckedLines(g, publicChecks.data ?? []);
+  // A stated certificate that is already a green line (first aid, WFR or a checked course) is left out here: it shows once, in the checks card.
+  const certificates = statedCertificates(g.certifications, checkLines);
   const stated = [
     { title: t.profile.certifications, items: [...certificates, ...(g.association ? [t.profile.memberOf.replace('{association}', () => g.association!)] : []), ...(g.has_vehicle ? [t.profile.vehicle] : [])] },
     { title: t.profile.expertise, items: [...expertiseOf(g.expertise).map((e) => e.label[locale]), ...(g.female_guide ? [t.guides.female] : [])] },
@@ -129,7 +131,7 @@ export default function GuideScreen() {
           ) : approved ? (
             <Badge label={t.extras.approvedGuide} tone="sand" />
           ) : null}
-          {!g.is_sample && approved && checkLabels.map((label) => <Badge key={label} label={label} icon={GLYPHS.check} />)}
+          {checkLines.map((line) => <Badge key={line.key} label={checkLineLabel(line, locale)} icon={GLYPHS.check} />)}
           {g.open_to_partners && <Badge label={t.guides.partners} tone="neutral" />}
         </View>
         <StatRow items={stats} />
@@ -160,7 +162,7 @@ export default function GuideScreen() {
         <ProfileWebsite link={website} name={g.display_name} locale={locale} />
       </Card>
 
-      <GuideChecksCard guide={g} approved={g.verification_status === 'approved' && !g.is_sample} />
+      <GuideChecksCard lines={checkLines} approved={g.verification_status === 'approved' && !g.is_sample} />
 
       {g.bio && (
         <Card>

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { CALL_TOPICS, GROUP_SIZES, GUIDE_EXPERTISE, GUIDE_LANGUAGES, GUIDE_LINK_KINDS, GUIDE_SPECIALTIES, JOB_ROLES, MEDIA_COLUMNS, PROFILE_LINK_COLUMNS, REGIONS, SWITCHED_GUIDE_LINK_KINDS, documentStatus, USER_LINK_REL, canSendForChecking, guideSignupText, guideStatusText, linkErrorMessage, profileCompletion, profileLinkErrorMessage, safeExternalUrl, verificationText, reserveText, guideStepProgress, guideProgressLine, guideProgressText, profileLinksText, uploadsText, vipHosting, type DocumentStatus, type MediaItem, type ProfileLinkColumn, type VipPackage } from '@kwetuly/shared';
+import { CALL_TOPICS, GROUP_SIZES, GUIDE_EXPERTISE, GUIDE_LANGUAGES, GUIDE_LINK_KINDS, GUIDE_SPECIALTIES, JOB_ROLES, MEDIA_COLUMNS, PROFILE_LINK_COLUMNS, REGIONS, SWITCHED_GUIDE_LINK_KINDS, USER_LINK_REL, canSendForChecking, guideDocumentsDone, legacyUploads, OWN_GUIDE_DOCUMENT_COLUMNS, guideSignupText, guideStatusText, linkErrorMessage, profileCompletion, profileLinkErrorMessage, safeExternalUrl, verificationText, reserveText, guideStepProgress, guideProgressLine, guideProgressText, profileLinksText, uploadsText, vipHosting, type MediaItem, type OwnGuideDocument, type ProfileLinkColumn, type VipPackage } from '@kwetuly/shared';
 import { StepProgress } from '@/components/step-progress';
 import { BookingLinkEntry } from './booking-link/entry';
 import { bookingLinkOn } from './booking-link/feature';
@@ -157,6 +157,12 @@ async function GuideEditor({
         .eq('guide_id', guide.id)
         .maybeSingle<PrivateDetails>()
     : { data: null };
+  // Step 3: the guide's own documents (person_documents, S9; RLS lets owners read their own rows).
+  const { data: ownDocuments } = guide
+    ? await supabase.from('person_documents').select(OWN_GUIDE_DOCUMENT_COLUMNS).eq('user_id', user.id).is('provider_id', null).order('uploaded_at', { ascending: false }).returns<OwnGuideDocument[]>()
+    : { data: [] as OwnGuideDocument[] };
+  const documents = ownDocuments ?? [];
+  const documentsDone = guideDocumentsDone(documents, details);
   // Step 4 "your trips": packages sent for checking or approved (drafts and refused ones do not count).
   const { count: tripCount } = guide
     ? await supabase.from('guide_packages').select('id', { count: 'exact', head: true }).eq('guide_id', guide.id).in('status', ['pending', 'approved'])
@@ -217,7 +223,7 @@ async function GuideEditor({
     vip: s.vipError,
     vip_partial: s.vipPartial,
   };
-  const progress = guideStepProgress({ guide, idDocument: !!details?.id_document_path, licenceDocument: !!details?.license_document_path, tripCount: tripCount ?? 0 });
+  const progress = guideStepProgress({ guide, idDocument: documentsDone.identity, licenceDocument: documentsDone.licence, tripCount: tripCount ?? 0 });
   const progressLabels = { progressLabel: g.progressLabel, optional: g.optional, done: g.done, todo: g.todo, stepStatus: g.stepStatus };
   // Step 4: the profile can be sent for checking once steps 1-4 are done.
   const canSend = canSendForChecking(progress);
@@ -325,19 +331,16 @@ async function GuideEditor({
                 <Field label={d.kinapa}><input className="field" name="kinapa_tanapa_id" defaultValue={details?.kinapa_tanapa_id ?? ''} /></Field>
               </div>
               <p className="text-sm text-muted">{t.checks.documentsNote} {t.checks.recheckNote}</p>
-              <DocumentField label={d.idDocument} status={documentStatus(!!details?.id_document_path, guide?.identity_checked_at ?? null, null, now)} t={t}>
-                <DirectUpload name="id_document_path" bucket="verification" userId={user.id} prefix="guide-id" accept="image/jpeg,image/png,image/webp,application/pdf" labels={uploadLabels} />
-              </DocumentField>
-              <DocumentField label={t.checks.licenceUpload} status={documentStatus(!!details?.license_document_path, guide?.licence_checked_at ?? null, null, now)} t={t}>
-                <DirectUpload name="license_document_path" bucket="verification" userId={user.id} prefix="guide-licence" accept="image/jpeg,image/png,image/webp,application/pdf" labels={uploadLabels} />
-              </DocumentField>
-              <DocumentField
-                label={t.checks.firstAidUpload}
-                status={documentStatus(!!details?.first_aid_document_path, guide?.first_aid_checked_at ?? null, guide?.first_aid_valid_until ?? null, now)}
-                t={t}
-              >
-                <DirectUpload name="first_aid_document_path" bucket="verification" userId={user.id} prefix="guide-first-aid" accept="image/jpeg,image/png,image/webp,application/pdf" labels={uploadLabels} />
-              </DocumentField>
+              {/* Many files, each straight to the private verification bucket (MediaField document mode, S9). */}
+              <MediaField
+                field="document"
+                userId={user.id}
+                locale={locale}
+                supabaseUrl={process.env.NEXT_PUBLIC_SUPABASE_URL!}
+                today={now.toISOString().slice(0, 10)}
+                initial={documents}
+                legacy={legacyUploads(details, guide, documents)}
+              />
             </>
           )}
 
@@ -545,7 +548,14 @@ async function GuideEditor({
       {guide && <PhotosEntry locale={locale} />}
       {guide && <ProfileLinksEntry locale={locale} />}
       {guide && <GuideReferral approved={guide.verification_status === 'approved'} t={t} locale={locale} />}
-      <ProfileStrength guide={guide} details={details} tripCount={tripCount ?? 0} t={t} tripsLabel={s.strengthTrips} />
+      <ProfileStrength
+        guide={guide}
+        // Documents count from person_documents too (S9); the strength list only asks "is there one".
+        details={{ ...(details ?? ({} as PrivateDetails)), id_document_path: documentsDone.identity ? 'sent' : null, license_document_path: documentsDone.licence ? 'sent' : null, first_aid_document_path: documentsDone.firstAid ? 'sent' : null }}
+        tripCount={tripCount ?? 0}
+        t={t}
+        tripsLabel={s.strengthTrips}
+      />
     </>
   );
 }
@@ -766,25 +776,6 @@ function ProfileStrength({ guide, details, tripCount, t, tripsLabel }: { guide: 
 }
 
 // One private document with where its review stands.
-function DocumentField({ label, status, t, children }: { label: string; status: DocumentStatus; t: Dictionary; children: React.ReactNode }) {
-  const c = t.checks;
-  const badge: Record<DocumentStatus, { text: string; className: string }> = {
-    checked: { text: c.statusChecked, className: 'bg-mint text-forest' },
-    waiting: { text: c.statusWaiting, className: 'bg-sand text-charcoal' },
-    missing: { text: c.statusMissing, className: 'bg-surface text-muted' },
-    expired: { text: c.statusExpired, className: 'bg-red-50 text-red-800' },
-  };
-  return (
-    <div>
-      <div className="mb-1 flex flex-wrap items-center gap-2">
-        <span className="text-sm font-semibold">{label}</span>
-        <span className={`rounded-[5px] px-2 py-0.5 text-xs font-semibold ${badge[status].className}`}>{badge[status].text}</span>
-      </div>
-      {children}
-    </div>
-  );
-}
-
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">

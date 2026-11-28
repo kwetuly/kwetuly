@@ -25,6 +25,7 @@ import {
 } from '@kwetuly/shared';
 import { removeMedia, reorderMedia } from '@/lib/media';
 import { CropDialog } from './crop-dialog';
+import { DocumentField, type DocumentFieldProps } from './document-field';
 import { useUploadQueue } from './use-upload-queue';
 
 type Props = {
@@ -42,7 +43,13 @@ type Props = {
 
 type Message = { tone: 'ok' | 'error'; text: string } | null;
 
-export function MediaField({ field, subjectKind, subjectId, initial, locale, supabaseUrl, id = `media-${field}`, outline = false }: Props) {
+/** Photos (avatar, cover, gallery, product) or, with field="document", private guide documents (S9). */
+export function MediaField(props: Props | DocumentFieldProps) {
+  if (props.field === 'document') return <DocumentField {...props} />;
+  return <PhotoField {...props} />;
+}
+
+function PhotoField({ field, subjectKind, subjectId, initial, locale, supabaseUrl, id = `media-${field}`, outline = false }: Props) {
   const t = uploadsText(locale);
   const spec = UPLOAD_SPECS[field];
   const single = spec.maxCount === 1;

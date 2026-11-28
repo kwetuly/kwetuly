@@ -1,5 +1,6 @@
 'use server';
 
+import { updateTag } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { documentRejectReasons } from '@kwetuly/shared';
 import { defaultLocale, hasLocale } from '@/i18n/config';
@@ -12,6 +13,14 @@ import { codeForError as code } from './codes';
 // Files are opened through [id]/file/route.ts, which streams them without a signed link.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DRIVING_CLASS = /^[A-Z][0-9]?$/;
+
+/** "b, C1 d" -> ['B', 'C1', 'D']; null when a class does not look like one (the database checks again). */
+function drivingClasses(value: string): string[] | null {
+  const list = [...new Set(value.toUpperCase().split(/[\s,;]+/).filter(Boolean))];
+  if (list.length > 12 || list.some((c) => !DRIVING_CLASS.test(c))) return null;
+  return list.sort();
+}
 
 async function adminOnly(formData: FormData) {
   const value = String(formData.get('locale') ?? '');
@@ -37,6 +46,9 @@ export async function reviewDocument(formData: FormData) {
   const note = String(formData.get('note') ?? '').trim().slice(0, 300) || null;
   if (decision === 'accept' && dated && !DATE.test(validUntil)) done(back, { e: 'date_needed' }, `#doc-${id}`);
   if (decision === 'reject' && !(documentRejectReasons as readonly string[]).includes(reason)) done(back, { e: 'reason_needed' }, `#doc-${id}`);
+  // Driving licence: the classes the admin reads on it (optional; admin_set_driving_classes checks the kind).
+  const classes = decision === 'accept' && kind === 'driving_licence' ? drivingClasses(String(formData.get('driving_classes') ?? '')) : [];
+  if (classes === null) done(back, { e: 'classes' }, `#doc-${id}`);
 
   const supabase = await createClient();
   const { error } = await supabase.rpc('admin_review_document', {
@@ -49,6 +61,13 @@ export async function reviewDocument(formData: FormData) {
     p_note: note,
   });
   if (error) done(back, { e: code(error.message) }, `#doc-${id}`);
+  // Guide pages show "Checked by Kwetuly on [date]" (guide_public_checks), so they refresh now.
+  if (decision === 'accept') updateTag('guides');
+  if (classes.length > 0) {
+    const { error: classesError } = await supabase.rpc('admin_set_driving_classes', { p_document: id, p_classes: classes });
+    // The check is recorded either way; say plainly that the classes were not saved.
+    if (classesError) done(back, { ok: 'accepted', e: 'classes_not_saved' });
+  }
   done(back, { ok: decision === 'accept' ? 'accepted' : 'rejected' });
 }
 
@@ -61,5 +80,6 @@ export async function endCheck(formData: FormData) {
   const supabase = await createClient();
   const { error } = await supabase.rpc('admin_end_check', { p_check: id, p_reason: reason });
   if (error) done(back, { e: code(error.message) }, '#checks');
+  updateTag('guides');
   done(back, { ok: 'ended' }, '#checks');
 }

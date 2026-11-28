@@ -1,7 +1,7 @@
 import 'server-only';
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { cacheLife, cacheTag } from 'next/cache';
-import { PACKAGE_COLUMNS, type GuidePackage } from '@kwetuly/shared';
+import { PACKAGE_COLUMNS, type GuidePackage, type PublicCheck } from '@kwetuly/shared';
 
 export type Guide = {
   id: string;
@@ -112,6 +112,20 @@ export async function getGuideBySlug(slug: string): Promise<Guide | null> {
     .eq('verification_status', 'approved')
     .maybeSingle();
   return (data as Guide | null) ?? null;
+}
+
+// The checks travellers may see (slice S9): public.guide_public_checks() returns only kind, title (for
+// courses) and the day checked, for current checks on accepted documents of approved, non-sample
+// guides. Asked anonymously, so the cached answer is the public one for everybody.
+export async function getGuidePublicChecks(guideId: string): Promise<PublicCheck[]> {
+  'use cache';
+  cacheTag('guides', `checks:${guideId}`);
+  cacheLife('minutes');
+
+  const { data, error } = await publicClient().rpc('guide_public_checks', { p_guide_id: guideId });
+  // Before the migration is applied the function does not exist: show the older checks only.
+  if (error) return [];
+  return (data ?? []) as PublicCheck[];
 }
 
 export type Review = { id: string; author_name: string; rating: number; body: string; created_at: string };
