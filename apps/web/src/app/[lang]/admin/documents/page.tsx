@@ -56,6 +56,7 @@ const OK_TEXT: Record<string, string> = {
   rejected: 'Rejected. The person sees the reason.',
   ended: 'The check was ended.',
   classes: 'The driving classes were saved.',
+  classes_cleared: 'The driving classes were cleared.',
 };
 const ERROR_TEXT: Record<string, string> = {
   not_found: 'This document or check was not found. It may have been withdrawn.',

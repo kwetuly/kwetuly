@@ -16,6 +16,7 @@ import {
   SWITCHED_GUIDE_LINK_KINDS,
   canSendForChecking,
   guideDocumentsDone,
+  isVipClosedError,
   guideDocumentsText,
   legacyUploads,
   tanzaniaToday,
@@ -452,7 +453,11 @@ export default function ProfileEditScreen() {
     try {
       if (change.kind === 'hide') await setPackagesStatus(guideId, change.ids, 'draft');
       if (change.kind === 'resend') await setPackagesStatus(guideId, [change.id], 'pending');
-    } catch {
+    } catch (error) {
+      if (isVipClosedError(error)) {
+        setMessage({ tone: 'error', text: s.vipClosed });
+        return false;
+      }
       let restored = false;
       if (savedCalls) {
         try {

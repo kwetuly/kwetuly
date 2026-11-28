@@ -121,10 +121,11 @@ async function HomeContent({ locale }: { locale: Locale }) {
   const ready = (list: QueueItem[]) => list.filter((i) => i.readiness.state === 'ready').length;
   // Old paths copied into person_documents are counted in Documents, not here (security review M3).
   const copiedPaths = docGuides.error
-    ? new Set<string>()
+    ? null
     : await copiedLegacyPaths(supabase, (docGuides.data ?? []).flatMap((g) => [g.guide_private?.id_document_path, g.guide_private?.license_document_path, g.guide_private?.first_aid_document_path]));
-  const oldPath = (path: string | null | undefined) => !!path && !copiedPaths.has(path);
-  const docsToCheck = docGuides.error
+  const oldPath = (path: string | null | undefined) => !!path && !copiedPaths?.has(path);
+  // Unknown (null) when the guides or the copied paths could not be read.
+  const docsToCheck = docGuides.error || !copiedPaths
     ? null
     : (docGuides.data ?? []).filter(
         (g) =>

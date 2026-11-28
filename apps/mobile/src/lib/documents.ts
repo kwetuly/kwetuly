@@ -1,4 +1,6 @@
 // Guide documents (slice S9), the same tables and rules as the website's sign-up step 3.
+// ACCEPTED RISK (security review L1): the database checks the kind, title, date and that the file is
+// there, not its bytes; files are never public and admins open them through the checked file route.
 // Photos only in the app (PDFs on the website): each one is saved again as a new JPEG of at most
 // 2400 px, which drops the camera's location data, then uploaded to the PRIVATE `verification` bucket
 // ({user}/{id}.jpg) before the person_documents row is added (lib/verification uploadDocument). The

@@ -50,6 +50,8 @@ type Item = {
   status: 'waiting' | 'preparing' | 'uploading' | 'finishing' | 'failed';
   /** The details (title or date) were refused: offer "Change the details", not "Try again". */
   fixable?: boolean;
+  /** "Change the details" was pressed: the file stays here until it is sent with the new details. */
+  fixing?: boolean;
   progress: number;
   error: string | null;
   id: string;
@@ -98,18 +100,42 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
   const inputRef = useRef<HTMLInputElement>(null);
   const dated = (DATED_GUIDE_DOCUMENT_KINDS as readonly string[]).includes(kind);
   const busy = items.some((i) => i.status !== 'failed');
-  const done = useRef(0);
+  // One counter for everything on its way: files added while others are still sending join the same
+  // count ("3 of 5"), so two batches never show two different totals (QA N6).
+  const tally = useRef({ done: 0, total: 0 });
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
+  const addToBatch = (n: number) => {
+    if (tally.current.done >= tally.current.total) tally.current = { done: 0, total: 0 };
+    tally.current.total += n;
+    setBatch({ ...tally.current });
+  };
+  const oneDone = () => {
+    tally.current.done += 1;
+    setBatch(tally.current.done >= tally.current.total ? null : { ...tally.current });
+  };
 
-  // Leaving the page while a file is on its way would stop it: ask first.
+  // Leaving the page while a file is on its way would stop it: ask first, for closing or reloading the
+  // tab and for links inside the site.
   useEffect(() => {
     if (!busy) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = g.leaveWarning;
     };
+    const click = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!link || link.target === '_blank' || event.defaultPrevented) return;
+      if (!window.confirm(g.leaveWarning)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
+    document.addEventListener('click', click, true);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      document.removeEventListener('click', click, true);
+    };
   }, [busy, g.leaveWarning]);
 
   const errorText = (code: DocumentErrorCode | string): string =>
@@ -179,13 +205,25 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
     }
   }
 
-  /** "Change the details": the refused file's kind, title and date go back into the form. */
+  /** "Change the details": the refused file's kind, title and date go back into the form; the file stays. */
   function fix(item: Item) {
     setKind(item.kind);
     setTitle(item.title ?? '');
     setValidUntil(item.validUntil ?? '');
-    setItems((list) => list.filter((i) => i.key !== item.key));
+    patch(item.key, { fixing: true });
     setMessage(null);
+  }
+
+  /** Sends the kept file again with what is in the form now. */
+  function sendFixed(item: Item) {
+    setMessage(null);
+    if (!consent) return setMessage({ tone: 'error', text: v.errors.consent });
+    const problem = checkDocumentInput({ kind, title, validUntil }, today);
+    if (problem) return setMessage({ tone: 'error', text: errorText(problem) });
+    const updated: Item = { ...item, kind, title: kind === 'other' ? title.trim() : null, validUntil: dated ? validUntil : null, status: 'waiting', error: null, fixable: false, fixing: false };
+    patch(item.key, updated);
+    addToBatch(1);
+    void run(updated).then(oneDone);
   }
 
   function accept(files: File[]) {
@@ -217,15 +255,12 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
     }));
     setItems((list) => [...list, ...added]);
     // One file after another keeps mobile data light; each has its own progress bar.
-    done.current = 0;
-    setBatch({ done: 0, total: added.length });
+    addToBatch(added.length);
     void (async () => {
       for (const item of added) {
         await run(item);
-        done.current += 1;
-        setBatch({ done: done.current, total: added.length });
+        oneDone();
       }
-      setBatch(null);
     })();
   }
 
@@ -338,7 +373,12 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
               </div>
               {item.status === 'failed' && (
                 <div className="flex shrink-0 flex-col gap-1 text-sm">
-                  {item.fixable ? (
+                  {item.fixing ? (
+                    <>
+                      <span className="text-muted">{g.fixHint}</span>
+                      <button type="button" className="font-semibold text-forest underline" onClick={() => sendFixed(item)}>{g.sendFixed}</button>
+                    </>
+                  ) : item.fixable ? (
                     <button type="button" className="font-semibold text-forest underline" onClick={() => fix(item)}>{g.fixDetails}</button>
                   ) : (
                     <button type="button" className="font-semibold text-forest underline" onClick={() => void run(item)}>{g.retry}</button>

@@ -2,7 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { revalidateTag } from 'next/cache';
-import { PACKAGE_KINDS } from '@kwetuly/shared';
+import { PACKAGE_KINDS, isVipClosedError } from '@kwetuly/shared';
 import { defaultLocale, hasLocale } from '@/i18n/config';
 import { requireOnboarded } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
@@ -77,7 +77,7 @@ export async function savePackage(formData: FormData) {
   const { error } = id
     ? await supabase.from('guide_packages').update(row).eq('id', id).eq('guide_id', guide.id)
     : await supabase.from('guide_packages').insert({ ...row, guide_id: guide.id });
-  if (error) redirect(backWith(`${id ? `edit=${id}&` : 'new=1&'}error=save`));
+  if (error) redirect(backWith(`${id ? `edit=${id}&` : 'new=1&'}error=${isVipClosedError(error) ? 'vip_closed' : 'save'}`));
 
   revalidateTag('packages', 'max');
   redirect(next ? signupReturnHref(locale, next) : `${back}?saved=1`);

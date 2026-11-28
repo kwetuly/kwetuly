@@ -238,13 +238,30 @@ select pg_temp.check((select g.identity_checked_at = c.checked_at
                       from public.guides g join public.person_document_checks c on c.user_id = g.owner_id
                       where g.id = '59a10000-0000-4000-8000-00000000000a' and c.kind = 'identity' and c.ended_at is null),
                      'accepting an ID sets identity_checked_at');
-select pg_temp.check((select licence_checked_at is not null from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
-                     'accepting a guide licence sets licence_checked_at');
+select pg_temp.check((select licence_checked_at is not null and licence_valid_until = current_date + 300
+                      from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
+                     'accepting a guide licence sets licence_checked_at and licence_valid_until');
 select pg_temp.check((select first_aid_checked_at is not null and first_aid_valid_until = current_date + 20
                       from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
                      'accepting first aid sets first_aid_checked_at and its date');
 select pg_temp.check((select identity_checked_at is not null from public.guides where id = '59d10000-0000-4000-8000-00000000000d'),
                      'the pending guide''s ID is synced too (so the admin can approve)');
+-- Once a check row exists, clients (the guide, and admins on the website) cannot change that field.
+select set_config('request.jwt.claims', '{"sub":"59a00000-0000-4000-8000-00000000000a","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$update public.guides set identity_checked_at = null where id = '59a10000-0000-4000-8000-00000000000a'$q$,
+  'guide clears a check recorded in Documents');
+select pg_temp.expect_error($q$update public.guides set licence_valid_until = current_date + 900 where id = '59a10000-0000-4000-8000-00000000000a'$q$,
+  'guide sets licence_valid_until');
+reset role;
+select set_config('request.jwt.claims', '{"sub":"59c00000-0000-4000-8000-00000000000c","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$update public.guides set licence_checked_at = now() - interval '1 day' where id = '59a10000-0000-4000-8000-00000000000a'$q$,
+  'admin tick on the website changes a check recorded in Documents');
+reset role;
+select pg_temp.check((select identity_checked_at is not null and licence_valid_until = current_date + 300
+                      from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
+                     'the synced fields are unchanged');
 select set_config('request.jwt.claims', '{"sub":"59c00000-0000-4000-8000-00000000000c","role":"authenticated","aal":"aal2"}', true);
 set local role authenticated;
 

@@ -17,6 +17,7 @@ import {
   TRAVEL_STYLES,
   formatPrice,
   hasIdAndLicenceCheck,
+  tanzaniaToday,
   straightLineKm,
   tourMatchesTheme,
   tourSummary,
@@ -381,7 +382,7 @@ function StopList({ stops, kinds, onFocus }: { stops: TourStop[]; kinds: Record<
 function GuideRow({ guide }: { guide: Guide }) {
   const { t, locale } = useI18n();
   const { type, font } = useType();
-  const checked = !guide.is_sample && guide.verification_status === 'approved' && hasIdAndLicenceCheck(guide);
+  const checked = !guide.is_sample && guide.verification_status === 'approved' && hasIdAndLicenceCheck(guide, tanzaniaToday());
   return (
     <Link href={`/guide/${guide.slug}`} asChild>
       <Pressable accessibilityRole="link" style={({ pressed }) => ({ flexDirection: 'row', gap: space.md, alignItems: 'center', paddingVertical: space.xs, opacity: pressed ? 0.7 : 1 })}>

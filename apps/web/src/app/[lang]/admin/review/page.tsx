@@ -131,7 +131,7 @@ async function ReviewContent({ locale, searchParams }: { locale: Locale; searchP
       const paths =
         i.kind === 'guide'
           ? // Copied old files are reviewed only in Documents: no link here (security review M3).
-            [i.row.guide_private?.id_document_path, i.row.guide_private?.license_document_path, i.row.guide_private?.first_aid_document_path].filter((p) => !p || !i.row.docs?.copied.includes(p))
+            (i.row.docs?.unknown ? [] : [i.row.guide_private?.id_document_path, i.row.guide_private?.license_document_path, i.row.guide_private?.first_aid_document_path].filter((p) => !p || !i.row.docs?.copied.includes(p)))
           : i.kind === 'business'
             ? [i.row.provider_private?.licence_document_path]
             : [];
@@ -560,15 +560,23 @@ function Details({
             </p>
             {GUIDE_DOCS.map((doc) => {
               const path = p?.[doc.path];
-              const checkedThere = g.docs?.current[doc.kind];
+              const inDocuments = g.docs?.checks[doc.kind];
               const copied = !!path && !!g.docs?.copied.includes(path);
-              // Read-only when Documents holds the check or the copied file (security review M3, badge sync).
-              if (checkedThere || copied) {
+              // Read-only when Documents holds a check or the copied file (security review M3, badge
+              // sync), and when that could not be read (fails closed).
+              if (!g.docs || g.docs.unknown || inDocuments || copied) {
                 return (
                   <p key={doc.field} className="flex min-h-11 items-center gap-3 text-sm">
                     <input type="hidden" name={doc.field} value="keep" />
                     <span>
-                      {doc.label}: {checkedThere ? `checked in Documents on ${adminDate(checkedThere)}` : 'sent again in Documents, review it there'}
+                      {doc.label}:{' '}
+                      {!g.docs || g.docs.unknown
+                        ? 'could not be read. Please reload the page.'
+                        : inDocuments?.current
+                          ? `checked in Documents on ${adminDate(inDocuments.current)}`
+                          : inDocuments
+                            ? 'its check in Documents has ended. Review a new upload there.'
+                            : 'sent again in Documents, review it there'}
                     </span>
                   </p>
                 );

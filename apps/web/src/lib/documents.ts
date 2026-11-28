@@ -5,7 +5,10 @@
 // with their own session; storage policies decide), then calls addMyDocument, which checks the kind,
 // title, date and file name again and inserts the person_documents row with the person's own session.
 // The file's bytes (real PDF or image) are checked on the device only; the database checks that the
-// file is there, in the person's own folder. The database
+// file is there, in the person's own folder. ACCEPTED RISK (security review L1): a changed browser can
+// upload any bytes under a .pdf or image name. Nothing ever serves these files publicly; admins open
+// them only through the file route, which checks the type again before sending (bad_file), and they
+// are told never to follow links inside a document. The database
 // guard refuses a row whose file is not there, sets the state to waiting and never lets the owner
 // set driving classes or review fields. Nothing here logs a file name, number or document detail.
 import { VERIFICATION_NOTICE_VERSION, checkDocumentInput, personDocumentPath, DATED_GUIDE_DOCUMENT_KINDS, OWN_GUIDE_DOCUMENT_COLUMNS, type OwnGuideDocument } from '@kwetuly/shared';

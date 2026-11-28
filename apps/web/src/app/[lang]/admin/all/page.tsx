@@ -9,7 +9,7 @@ import { requireAdmin } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
 import { languageName, specialtyName } from '@/components/guide-card';
 import { jobRoleName } from '@/lib/labels';
-import { LEGACY_DOCS, copiedLegacyPaths, currentLegacyKindChecks } from '@/lib/legacy-documents';
+import { LEGACY_DOCS, copiedLegacyPaths, legacyKindChecks } from '@/lib/legacy-documents';
 import { dateRange, maskPhone } from '@/lib/admin-format';
 import { SavedNote } from '@/components/saved-note';
 import { SubmitButton } from '@/components/submit-button';
@@ -340,13 +340,15 @@ async function PendingList({ t, locale }: { t: Dictionary; locale: Locale }) {
   // Old paths copied into person_documents and kinds checked there are reviewed only in Documents
   // (security review M3, badge sync): they are read-only here and do not count as unchecked.
   const all = data ?? [];
-  const [copied, current] = await Promise.all([
+  const [copied, checks] = await Promise.all([
     copiedLegacyPaths(supabase, all.flatMap((g) => DOCUMENTS.map((doc) => g.guide_private?.[doc.path]))),
-    currentLegacyKindChecks(supabase, all.map((g) => g.owner_id)),
+    legacyKindChecks(supabase, all.map((g) => g.owner_id)),
   ]);
+  // Fails closed: if either lookup could not be read, every box is read-only.
   const readOnly = (g: PendingGuide, doc: (typeof DOCUMENTS)[number]) => {
     const path = g.guide_private?.[doc.path];
-    return !!current.get(g.owner_id)?.[doc.kind] || (!!path && copied.has(path));
+    if (!copied || !checks) return true;
+    return !!checks.get(g.owner_id)?.[doc.kind] || (!!path && copied.has(path));
   };
   // New applications, plus approved guides who uploaded a document that still needs a check.
   const guides = all.filter((g) => g.verification_status === 'pending' || DOCUMENTS.some((doc) => !readOnly(g, doc) && g.guide_private?.[doc.path] && !g[doc.check]));

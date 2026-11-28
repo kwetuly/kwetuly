@@ -93,6 +93,22 @@ export function guideStepProgress(input: GuideStepInput): StepProgress {
   return stepProgress(GUIDE_STEP_IDS.map((id) => done[id]), GUIDE_REQUIRED_STEPS);
 }
 
+/**
+ * The database refused a VIP hosting (personal_host) package because feature.service_concierge is off
+ * (private.guard_vip_package in 20261203010200). Screens then say so plainly (guideSignupText.vipClosed).
+ */
+export function isVipClosedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && message.includes('VIP hosting is not open yet');
+}
+
+/** submit_guide_for_checking() is not in the database yet (20261203010200 not applied). */
+export function isMissingFunctionError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = error instanceof Error ? error.message : (error as { message?: unknown } | null)?.message;
+  return code === 'PGRST202' || code === '42883' || (typeof message === 'string' && /Could not find the function/i.test(message));
+}
+
 /** The fields of a guide package that the "Offer VIP hosting" switch looks at. */
 export type VipPackage = { id: string; kind: string; status: 'draft' | 'pending' | 'approved' | 'rejected' };
 

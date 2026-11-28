@@ -31,7 +31,7 @@ import { brand, colors, radius, space } from '@/theme';
 
 let picks = 0;
 
-type Failed = { key: string; asset: ImagePicker.ImagePickerAsset; kind: GuideDocumentKind; title: string | null; validUntil: string | null; error: string; fixable: boolean };
+type Failed = { key: string; asset: ImagePicker.ImagePickerAsset; kind: GuideDocumentKind; title: string | null; validUntil: string | null; error: string; fixable: boolean; fixing?: boolean };
 
 function formatDay(iso: string, locale: string) {
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00Z` : iso);
@@ -69,7 +69,7 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
       decode: g.decode,
     })[code];
 
-  async function sendAll(list: Omit<Failed, 'error' | 'fixable'>[]) {
+  async function sendAll(list: Omit<Failed, 'error' | 'fixable' | 'fixing'>[]) {
     setSending({ done: 0, total: list.length });
     const stillFailed: Failed[] = [];
     let sent = 0;
@@ -112,13 +112,22 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
     );
   }
 
-  /** "Change the details": the refused photo's kind, title and date go back into the form. */
+  /** "Change the details": the refused photo's kind, title and date go back into the form; the photo stays. */
   function fix(item: Failed) {
     setKind(item.kind);
     setTitle(item.title ?? '');
     setValidUntil(item.validUntil ?? '');
-    setFailed((list) => list.filter((f) => f.key !== item.key));
+    setFailed((list) => list.map((f) => (f.key === item.key ? { ...f, fixing: true } : f)));
     setMessage(null);
+  }
+
+  /** Sends the kept photo again with what is in the form now. */
+  async function sendFixed(item: Failed) {
+    setMessage(null);
+    if (!consent) return setMessage({ tone: 'error', text: v.errors.consent });
+    const problem = checkDocumentInput({ kind, title, validUntil }, today);
+    if (problem) return setMessage({ tone: 'error', text: errorText(problem) });
+    await sendAll([{ key: item.key, asset: item.asset, kind, title: kind === 'other' ? title.trim() : null, validUntil: dated ? validUntil.trim() : null }]);
   }
 
   function withdraw(doc: OwnGuideDocument) {
@@ -183,8 +192,11 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
         <View key={item.key} style={{ gap: space.xs, borderWidth: 1, borderColor: colors.border, borderRadius: radius.button, padding: space.md }}>
           <Text style={{ ...type.callout, ...font.bold }}>{label(item)}</Text>
           <ErrorText>{`${g.failed}. ${item.error}`}</ErrorText>
+          {item.fixing ? <Muted>{g.fixHint}</Muted> : null}
           <View style={{ flexDirection: 'row', gap: space.md }}>
-            {item.fixable ? (
+            {item.fixing ? (
+              <Button title={g.sendFixed} variant="text" size="md" onPress={() => void sendFixed(item)} disabled={!!sending} />
+            ) : item.fixable ? (
               <Button title={g.fixDetails} variant="text" size="md" onPress={() => fix(item)} />
             ) : (
               <Button title={g.retry} variant="text" size="md" onPress={() => void sendAll([item])} disabled={!!sending} />

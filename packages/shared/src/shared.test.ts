@@ -150,6 +150,12 @@ describe('recorded guide checks', () => {
     const firstAidOnly = { ...none, first_aid_checked_at: '2026-10-01' };
     expect(hasIdAndLicenceCheck(firstAidOnly)).toBe(false);
     expect(hasIdAndLicenceCheck({ ...none, identity_checked_at: '2026-10-01', licence_checked_at: '2026-10-02' })).toBe(true);
+    // A licence checked in Documents has a valid-until date (badge sync, S9): expired means no badge.
+    const dated = { ...none, identity_checked_at: '2026-10-01', licence_checked_at: '2026-10-02', licence_valid_until: '2026-12-31' };
+    expect(hasIdAndLicenceCheck(dated, '2026-12-31')).toBe(true);
+    expect(hasIdAndLicenceCheck(dated, '2027-01-01')).toBe(false);
+    expect(hasIdAndLicenceCheck(dated)).toBe(false);
+    expect(hasRecordedCheck({ ...none, licence_checked_at: '2026-10-02', licence_valid_until: '2026-10-31' }, today)).toBe(false);
   });
 });
 

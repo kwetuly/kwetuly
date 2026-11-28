@@ -43,7 +43,7 @@ import { getDictionary, getLocale, type Dictionary } from '@/i18n/dictionaries';
 import { defaultLocale, hasLocale, type Locale } from '@/i18n/config';
 import { getTourGuides, getTourStops, getTripForViewer, listTours, placesForStops, savedTourIds, tripSummary, tripTitle, type Trip } from '@/lib/trips';
 import type { Guide } from '@/lib/guides';
-import { today } from '@/lib/today';
+import { tanzaniaDay, today } from '@/lib/today';
 import { TourTypeBadge, TripCard, TripCover, durationText, tourCoverUrl } from '@/components/trip-card';
 import { GuideAvatar, SampleBadge, languageName, specialtyName } from '@/components/guide-card';
 import { RatingSummary } from '@/components/stars';
@@ -415,7 +415,8 @@ function StopList({ stops, t, locale, kinds }: { stops: TourStop[]; t: Dictionar
   );
 }
 
-function MeetGuides({ guides, assigned, t, locale }: { guides: Guide[]; assigned: boolean; t: Dictionary; locale: Locale }) {
+async function MeetGuides({ guides, assigned, t, locale }: { guides: Guide[]; assigned: boolean; t: Dictionary; locale: Locale }) {
+  const day = await tanzaniaDay();
   const tt = t.tours;
   if (guides.length === 0) return null;
   return (
@@ -430,7 +431,7 @@ function MeetGuides({ guides, assigned, t, locale }: { guides: Guide[]; assigned
               <div className="min-w-0 text-sm">
                 <p className="flex items-center gap-1 font-bold group-hover:text-leaf-dark">
                   {g.display_name}
-                  {!g.is_sample && g.verification_status === 'approved' && hasIdAndLicenceCheck(g) && <BadgeCheck className="size-4 shrink-0 text-leaf-dark" aria-label={t.guides.idLicenceChecked} />}
+                  {!g.is_sample && g.verification_status === 'approved' && hasIdAndLicenceCheck(g, day) && <BadgeCheck className="size-4 shrink-0 text-leaf-dark" aria-label={t.guides.idLicenceChecked} />}
                 </p>
                 {g.is_sample && <div className="my-1"><SampleBadge label={t.extras.sampleGuide} /></div>}
                 <p className="truncate text-xs text-muted">{g.specialties.slice(0, 2).map((s) => specialtyName(s, locale)).join(', ')}</p>

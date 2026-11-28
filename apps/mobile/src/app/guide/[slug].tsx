@@ -19,7 +19,7 @@ import { getGuidePackages } from '@/lib/packages';
 import { ProfileLinks, ProfileWebsite } from '@/components/profile-links';
 import { getGuideLinks, profileLinksOn } from '@/lib/profile-links';
 
-import { EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, hasIdAndLicenceCheck, shownProfileLinks, statedCertificates } from '@kwetuly/shared';
+import { EVENTS, GUIDE_LINK_KINDS, SWITCHED_GUIDE_LINK_KINDS, formatUsd, hasIdAndLicenceCheck, tanzaniaToday, shownProfileLinks, statedCertificates } from '@kwetuly/shared';
 import { track } from '@/lib/analytics';
 import { brand, colors, layout, space, textSize } from '@/theme';
 import { useType } from '@/lib/use-type';
@@ -126,7 +126,7 @@ export default function GuideScreen() {
           {/* "ID and licence checked" only with both current checks; one check alone shows as its own pill. */}
           {g.is_sample ? (
             <Badge label={t.extras.sampleGuide} tone="sand" />
-          ) : approved && hasIdAndLicenceCheck(g) ? (
+          ) : approved && hasIdAndLicenceCheck(g, tanzaniaToday()) ? (
             <Badge label={t.guides.idLicenceChecked} icon={GLYPHS.check} />
           ) : approved ? (
             <Badge label={t.extras.approvedGuide} tone="sand" />

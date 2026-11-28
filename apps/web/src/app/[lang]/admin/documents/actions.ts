@@ -90,7 +90,7 @@ export async function setDrivingClasses(formData: FormData) {
   const supabase = await createClient();
   const { error } = await supabase.rpc('admin_set_driving_classes', { p_document: id, p_classes: classes });
   if (error) done(back, { e: 'classes_not_saved' }, '#checks');
-  done(back, { ok: 'classes' }, '#checks');
+  done(back, { ok: classes.length ? 'classes' : 'classes_cleared' }, '#checks');
 }
 
 export async function endCheck(formData: FormData) {

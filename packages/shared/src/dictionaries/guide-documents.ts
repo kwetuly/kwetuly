@@ -1,7 +1,8 @@
 // Guide documents (slice S9). Two parts:
 // - guideDocumentsPublicText: the lines travellers see on a guide's page (all 7 languages). Green
-//   "Checked by Kwetuly on [date]" for checked items, grey "Stated by the guide" for what the guide
-//   typed in. Never "recommended", "verified" or "trusted" (badge honesty rule).
+//   "Checked by Kwetuly on [date]" for checked items. (The grey "Stated by the guide" block keeps its
+//   texts in the main dictionaries, t.profile.statedTitle.) Never "recommended", "verified" or
+//   "trusted" (badge honesty rule).
 // - guideDocumentsText: sign-up step 3 for guides (English and Kiswahili; other languages show English).
 // Drafts for the localization check and Walter. The other upload texts (kinds, states, privacy
 // notice, errors) come from verificationText, so step 3 and the Verification page say the same.
@@ -12,8 +13,6 @@ type PublicText = {
   kinds: Record<GuideDocumentKind, string>;
   checkedBy: string;
   validUntil: string;
-  stated: string;
-  statedTitle: string;
 };
 
 const PUBLIC: Record<Locale, PublicText> = {
@@ -28,8 +27,6 @@ const PUBLIC: Record<Locale, PublicText> = {
     },
     checkedBy: 'Checked by Kwetuly on {date}',
     validUntil: 'Valid until {date}',
-    stated: 'Stated by the guide',
-    statedTitle: 'Certificates the guide mentions',
   },
   sw: {
     kinds: {
@@ -42,8 +39,6 @@ const PUBLIC: Record<Locale, PublicText> = {
     },
     checkedBy: 'Kimekaguliwa na Kwetuly tarehe {date}',
     validUntil: 'Kinatumika hadi {date}',
-    stated: 'Kwa maelezo ya mwongozaji',
-    statedTitle: 'Vyeti anavyotaja mwongozaji',
   },
   fr: {
     kinds: {
@@ -56,8 +51,6 @@ const PUBLIC: Record<Locale, PublicText> = {
     },
     checkedBy: 'Vérifié par Kwetuly le {date}',
     validUntil: 'Valable jusqu’au {date}',
-    stated: 'Indiqué par le guide',
-    statedTitle: 'Certificats mentionnés par le guide',
   },
   it: {
     kinds: {
@@ -70,8 +63,6 @@ const PUBLIC: Record<Locale, PublicText> = {
     },
     checkedBy: 'Controllato da Kwetuly il {date}',
     validUntil: 'Valido fino al {date}',
-    stated: 'Dichiarato dalla guida',
-    statedTitle: 'Certificati indicati dalla guida',
   },
   de: {
     kinds: {
@@ -84,8 +75,6 @@ const PUBLIC: Record<Locale, PublicText> = {
     },
     checkedBy: 'Von Kwetuly geprüft am {date}',
     validUntil: 'Gültig bis {date}',
-    stated: 'Angabe des Guides',
-    statedTitle: 'Vom Guide genannte Zertifikate',
   },
   pl: {
     kinds: {
@@ -98,8 +87,6 @@ const PUBLIC: Record<Locale, PublicText> = {
     },
     checkedBy: 'Sprawdzone przez Kwetuly dnia {date}',
     validUntil: 'Ważne do {date}',
-    stated: 'Według przewodnika',
-    statedTitle: 'Certyfikaty podane przez przewodnika',
   },
   zh: {
     kinds: {
@@ -112,8 +99,6 @@ const PUBLIC: Record<Locale, PublicText> = {
     },
     checkedBy: 'Kwetuly 于 {date} 核查',
     validUntil: '有效期至 {date}',
-    stated: '由导游自述',
-    statedTitle: '导游提到的证书',
   },
 };
 
@@ -143,6 +128,8 @@ const en = {
   titlePublic: 'This title is shown on your page, as "Certificate checked: [title]", once Kwetuly has checked it.',
   titleWords: 'Please give only the name of the course or certificate, without words such as "recommended", "verified" or "Kwetuly".',
   fixDetails: 'Change the details',
+  fixHint: 'Change the details above. The file stays here.',
+  sendFixed: 'Send it with these details',
   leaveWarning: 'A document is still being sent. If you leave now, it will not be sent.',
   failed: 'Not sent',
   retry: 'Try again',
@@ -176,6 +163,8 @@ const sw: GuideDocumentsText = {
   titlePublic: 'Jina hili linaonyeshwa kwenye ukurasa wako, kama "Cheti kimekaguliwa: [jina]", baada ya Kwetuly kukikagua.',
   titleWords: 'Tafadhali andika jina la kozi au cheti tu, bila maneno kama "recommended", "verified" au "Kwetuly".',
   fixDetails: 'Badilisha maelezo',
+  fixHint: 'Badilisha maelezo hapo juu. Faili linabaki hapa.',
+  sendFixed: 'Tuma kwa maelezo haya',
   leaveWarning: 'Hati bado inatumwa. Ukiondoka sasa, haitatumwa.',
   failed: 'Haijatumwa',
   retry: 'Jaribu tena',

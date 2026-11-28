@@ -5,7 +5,8 @@ import { redirect } from 'next/navigation';
 import { defaultLocale, hasLocale } from '@/i18n/config';
 import { getCurrentUser, isAdminSession } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
-import { copiedLegacyPaths, currentLegacyKindChecks, type LegacyKind } from '@/lib/legacy-documents';
+import { darToday } from '@/lib/admin-format';
+import { copiedLegacyPaths, legacyKindChecks, type LegacyKind } from '@/lib/legacy-documents';
 import { safeLocalPath } from '@/lib/safe-next';
 import { BATCH_MAX, decodePick, encodeSkip, loadOne, type Pick, type ReviewKind, type SkipCode } from '@/lib/admin-queue';
 
@@ -45,12 +46,13 @@ export async function reviewGuide(formData: FormData) {
   const supabase = await createClient();
   const { data: current } = await supabase
     .from('guides')
-    .select('owner_id, identity_checked_at, licence_checked_at, first_aid_checked_at, guide_private(id_document_path, license_document_path, first_aid_document_path)')
+    .select('owner_id, identity_checked_at, licence_checked_at, licence_valid_until, first_aid_checked_at, guide_private(id_document_path, license_document_path, first_aid_document_path)')
     .eq('id', guideId)
     .maybeSingle<{
       owner_id: string;
       identity_checked_at: string | null;
       licence_checked_at: string | null;
+      licence_valid_until: string | null;
       first_aid_checked_at: string | null;
       guide_private: { id_document_path: string | null; license_document_path: string | null; first_aid_document_path: string | null } | null;
     }>();
@@ -59,11 +61,13 @@ export async function reviewGuide(formData: FormData) {
   // A kind checked in Documents (a current person_document_checks row), or an old file copied there,
   // is never changed by a tick here: the fields follow the Documents check (badge sync, S9; security
   // review M3). Checked on the server, whatever the form sent.
-  const [copied, currentChecks] = await Promise.all([
+  const [copied, kindChecks] = await Promise.all([
     copiedLegacyPaths(supabase, [current.guide_private?.id_document_path, current.guide_private?.license_document_path, current.guide_private?.first_aid_document_path]),
-    currentLegacyKindChecks(supabase, [current.owner_id]),
+    legacyKindChecks(supabase, [current.owner_id]),
   ]);
-  const locked = (kind: LegacyKind, path: string | null | undefined) => !!currentChecks.get(current.owner_id)?.[kind] || (!!path && copied.has(path));
+  // Fails closed (security review N2): if this cannot be read, no tick is saved.
+  if (formData.get('with_checks') === '1' && (!copied || !kindChecks)) redirect(backTo(formData, locale, '', { error: 'save' }));
+  const locked = (kind: LegacyKind, path: string | null | undefined) => !copied || !kindChecks || !!kindChecks.get(current.owner_id)?.[kind] || (!!path && copied.has(path));
 
   // Each ticked box is a document the admin looked at; keep the first check date, clear unticked ones.
   // Only forms that show the tick boxes send them (with_checks=1): an Approve or Reject button on its
@@ -115,7 +119,10 @@ export async function reviewGuide(formData: FormData) {
   // Approval needs the ID and licence checks saved; the update itself requires them too.
   const identity = checks ? checks.identity_checked_at : current.identity_checked_at;
   const licence = checks ? checks.licence_checked_at : current.licence_checked_at;
-  if (decision === 'approved' && (!identity || !licence)) redirect(backTo(formData, locale, '', { error: 'checks' }));
+  // A licence checked in Documents counts only until its valid-until date (Dar es Salaam day).
+  const today = darToday();
+  const licenceCurrent = !current.licence_valid_until || current.licence_valid_until >= today;
+  if (decision === 'approved' && (!identity || !licence || !licenceCurrent)) redirect(backTo(formData, locale, '', { error: 'checks' }));
 
   // A decision only applies while the guide is still waiting (a double tap or an old tab does nothing).
   let update = supabase
@@ -124,7 +131,12 @@ export async function reviewGuide(formData: FormData) {
     .eq('id', guideId)
     .eq('updated_at', version)
     .eq('verification_status', 'pending');
-  if (decision === 'approved') update = update.not('identity_checked_at', 'is', null).not('licence_checked_at', 'is', null);
+  if (decision === 'approved') {
+    update = update
+      .not('identity_checked_at', 'is', null)
+      .not('licence_checked_at', 'is', null)
+      .or(`licence_valid_until.is.null,licence_valid_until.gte.${today}`);
+  }
   const { data, error } = await update.select('id');
 
   revalidateTag('guides', 'max');
@@ -501,6 +513,7 @@ export async function approveBatch(formData: FormData) {
         .eq('is_sample', false)
         .not('identity_checked_at', 'is', null)
         .not('licence_checked_at', 'is', null)
+        .or(`licence_valid_until.is.null,licence_valid_until.gte.${darToday()}`)
         .select('id');
     } else if (pick.kind === 'package') {
       result = await supabase

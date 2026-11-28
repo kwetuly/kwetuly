@@ -57,7 +57,7 @@ async function Packages({ t, locale, searchParams }: { t: Dictionary; locale: Lo
       {/* Reached from "Offer VIP hosting" in sign-up step 6: what to describe here. */}
       {next === 'calls' && params.kind === 'personal_host' && <p className="mt-4 text-muted">{guideSignupText(locale).vipDescribe}</p>}
       {params.saved && <p className="mt-4 rounded-[5px] bg-mint p-4 font-semibold text-forest">{pt.saved}</p>}
-      {params.error && <p className="mt-4 rounded-[5px] bg-red-50 p-4 text-red-800">{t.auth.error}</p>}
+      {params.error && <p className="mt-4 rounded-[5px] bg-red-50 p-4 text-red-800">{params.error === 'vip_closed' ? guideSignupText(locale).vipClosed : t.auth.error}</p>}
 
       {packages.length > 0 && (
         <ul className="card mt-6 divide-y divide-line">

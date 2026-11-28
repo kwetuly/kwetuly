@@ -47,7 +47,8 @@ values ('58a10000-0000-4000-8000-00000000000a', '58a00000-0000-4000-8000-0000000
 -- 1. submitted_at cannot be written by the guide ------------------------------------
 select set_config('request.jwt.claims', '{"sub":"58a00000-0000-4000-8000-00000000000a","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
-select pg_temp.expect_error($q$update public.guides set submitted_at = now() where id = '58a10000-0000-4000-8000-00000000000a'$q$,
+insert into public.guide_private (guide_id, phone) values ('58a10000-0000-4000-8000-00000000000a', null);
+select pg_temp.expect_error($q$update public.guide_private set submitted_at = now() where guide_id = '58a10000-0000-4000-8000-00000000000a'$q$,
   'guide sets submitted_at directly');
 -- Steps 1 to 4 not done yet (no ID, no licence, no trip): refused.
 select pg_temp.expect_error($q$select public.submit_guide_for_checking()$q$, 'send for checking before steps 1 to 4');
@@ -55,6 +56,12 @@ select pg_temp.expect_error($q$select public.submit_guide_for_checking()$q$, 'se
 update public.guides set headline = 'Kilimanjaro and Meru guide' where id = '58a10000-0000-4000-8000-00000000000a';
 select pg_temp.check((select headline = 'Kilimanjaro and Meru guide' from public.guides where id = '58a10000-0000-4000-8000-00000000000a'),
                      'guide still saves other fields');
+reset role;
+-- Guide B makes their own guide_private row: with submitted_at it is refused.
+select set_config('request.jwt.claims', '{"sub":"58b00000-0000-4000-8000-00000000000b","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$insert into public.guide_private (guide_id, submitted_at) values ('58b10000-0000-4000-8000-00000000000b', now())$q$,
+  'own guide_private row inserted with submitted_at');
 reset role;
 
 -- 2. Steps 1 to 4 done: ID and licence waiting, one trip sent for checking -------------------
@@ -69,10 +76,22 @@ values ('58a10000-0000-4000-8000-00000000000a', 'day_trip', 'S8 test day trip', 
 select set_config('request.jwt.claims', '{"sub":"58a00000-0000-4000-8000-00000000000a","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
 select pg_temp.check((select public.submit_guide_for_checking() is not null), 'send for checking with steps 1 to 4 done');
-select pg_temp.check((select submitted_at is not null from public.guides where id = '58a10000-0000-4000-8000-00000000000a'),
+select pg_temp.check((select submitted_at is not null from public.guide_private where guide_id = '58a10000-0000-4000-8000-00000000000a'),
                      'submitted_at recorded');
-select pg_temp.expect_error($q$update public.guides set submitted_at = null where id = '58a10000-0000-4000-8000-00000000000a'$q$,
+select pg_temp.expect_error($q$update public.guide_private set submitted_at = null where guide_id = '58a10000-0000-4000-8000-00000000000a'$q$,
   'guide clears submitted_at');
+-- The guide still saves the other step-3 fields on the same row.
+update public.guide_private set registration_number = 'TEST-REG' where guide_id = '58a10000-0000-4000-8000-00000000000a';
+select pg_temp.check((select registration_number = 'TEST-REG' and submitted_at is not null from public.guide_private
+                      where guide_id = '58a10000-0000-4000-8000-00000000000a'),
+                     'other guide_private fields still save, submitted_at kept');
+reset role;
+-- submitted_at is not on guides (so never in a public select).
+select pg_temp.check((select count(*) = 0 from information_schema.columns
+                      where table_schema = 'public' and table_name = 'guides' and column_name = 'submitted_at'),
+                     'submitted_at is not a public guides column');
+select set_config('request.jwt.claims', '{"sub":"58a00000-0000-4000-8000-00000000000a","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
 reset role;
 
 -- A withdrawn ID no longer counts.
@@ -102,24 +121,24 @@ update public.site_settings set value = '{"on": false}' where key = 'feature.ser
 select set_config('request.jwt.claims', '{"sub":"58b00000-0000-4000-8000-00000000000b","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
 select pg_temp.expect_error($q$insert into public.guide_packages (guide_id, kind, title, summary, status)
-  values ('58b10000-0000-4000-8000-00000000000b', 'personal_host', 'S8 VIP test', 'Made up.', 'pending')$q$,
+  values ('58b10000-0000-4000-8000-00000000000b', 'personal_host', 'S8 VIP test', 'Made-up VIP test package.', 'pending')$q$,
   'VIP hosting sent for checking while switched off');
 -- A draft is fine (nothing is offered yet) ...
 insert into public.guide_packages (id, guide_id, kind, title, summary, status)
-values ('58f00000-0000-4000-8000-000000000001', '58b10000-0000-4000-8000-00000000000b', 'personal_host', 'S8 VIP draft', 'Made up.', 'draft');
+values ('58f00000-0000-4000-8000-000000000001', '58b10000-0000-4000-8000-00000000000b', 'personal_host', 'S8 VIP draft', 'Made-up VIP test package.', 'draft');
 -- ... but moving it out of draft is refused.
 select pg_temp.expect_error($q$update public.guide_packages set status = 'pending' where id = '58f00000-0000-4000-8000-000000000001'$q$,
   'VIP draft sent for checking while switched off');
 -- Another kind changed to personal_host while pending is refused too.
 insert into public.guide_packages (id, guide_id, kind, title, summary, status)
-values ('58f00000-0000-4000-8000-000000000002', '58b10000-0000-4000-8000-00000000000b', 'day_trip', 'S8 day trip', 'Made up.', 'pending');
+values ('58f00000-0000-4000-8000-000000000002', '58b10000-0000-4000-8000-00000000000b', 'day_trip', 'S8 day trip', 'Made-up VIP test package.', 'pending');
 select pg_temp.expect_error($q$update public.guide_packages set kind = 'personal_host' where id = '58f00000-0000-4000-8000-000000000002'$q$,
   'a pending trip turned into VIP hosting while switched off');
 reset role;
 
 -- An approved VIP package (made by Kwetuly) can always be hidden by the guide.
 insert into public.guide_packages (id, guide_id, kind, title, summary, status)
-values ('58f00000-0000-4000-8000-000000000003', '58b10000-0000-4000-8000-00000000000b', 'personal_host', 'S8 VIP live', 'Made up.', 'approved');
+values ('58f00000-0000-4000-8000-000000000003', '58b10000-0000-4000-8000-00000000000b', 'personal_host', 'S8 VIP live', 'Made-up VIP test package.', 'approved');
 select set_config('request.jwt.claims', '{"sub":"58b00000-0000-4000-8000-00000000000b","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
 update public.guide_packages set status = 'draft' where id = '58f00000-0000-4000-8000-000000000003';

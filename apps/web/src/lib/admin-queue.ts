@@ -2,7 +2,7 @@ import 'server-only';
 import { BUSINESS_TYPES, GUIDE_EXPERTISE, GUIDE_LINK_KINDS, PACKAGE_COLUMNS, PACKAGE_KINDS, invalidProfileLinks, normaliseWebsite, type GuidePackage, type ProfileLinkColumn } from '@kwetuly/shared';
 import type { createClient } from '@/lib/supabase/server';
 import { adminDate, darToday } from '@/lib/admin-format';
-import { copiedLegacyPaths, currentLegacyKindChecks, waitingLegacyKinds, type LegacyKind } from '@/lib/legacy-documents';
+import { copiedLegacyPaths, legacyKindChecks, waitingLegacyKinds, type KindChecks, type LegacyKind } from '@/lib/legacy-documents';
 
 // The review queues on /admin and /admin/review, and the "ready" rule per kind
 // (docs/operations/admin-queues.md section 3). The same rules run again on the server for every
@@ -47,10 +47,8 @@ const SIMPLE_PACKAGE_KINDS = ['cultural', 'one_on_one', 'day_trip', 'food', 'cit
 export type GuideRow = {
   id: string;
   owner_id: string;
-  /** When the guide last pressed "Send for checking" (20261203010200); undefined before it is applied. */
-  submitted_at?: string | null;
   /** The new document system (S9), filled in after the read: see withDocumentState. */
-  docs?: { copied: string[]; current: Partial<Record<LegacyKind, string>>; waiting: LegacyKind[] };
+  docs?: { copied: string[]; checks: KindChecks; waiting: LegacyKind[]; unknown: boolean };
   slug: string;
   display_name: string;
   headline: string | null;
@@ -66,9 +64,13 @@ export type GuideRow = {
   verification_status: string;
   identity_checked_at: string | null;
   licence_checked_at: string | null;
+  /** From the current guide_licence check (badge sync, 20261203010000); undefined before it is applied. */
+  licence_valid_until?: string | null;
   first_aid_checked_at: string | null;
   first_aid_valid_until: string | null;
   guide_private: {
+    /** When the guide last pressed "Send for checking" (20261203010200); undefined before it is applied. */
+    submitted_at?: string | null;
     phone: string | null;
     whatsapp_number: string | null;
     registration_number: string | null;
@@ -89,7 +91,11 @@ const GUIDE_COLUMNS_BEFORE_S5 = `${GUIDE_BASE_COLUMNS}, instagram_url, facebook_
 const missingColumn = (error: { code?: string } | null) => error?.code === '42703';
 
 /** Newest columns first; each older set is read only while a migration is not applied yet. */
-const GUIDE_COLUMN_SETS = [`${GUIDE_COLUMNS}, submitted_at`, GUIDE_COLUMNS, GUIDE_COLUMNS_BEFORE_S5];
+const GUIDE_COLUMNS_S9 = GUIDE_COLUMNS.replace('first_aid_valid_until,', 'first_aid_valid_until, licence_valid_until,').replace(
+  'first_aid_document_path)',
+  'first_aid_document_path, submitted_at)',
+);
+const GUIDE_COLUMN_SETS = [GUIDE_COLUMNS_S9, GUIDE_COLUMNS, GUIDE_COLUMNS_BEFORE_S5];
 
 /**
  * The new document system for these guides: old paths already copied into person_documents (shown
@@ -98,17 +104,20 @@ const GUIDE_COLUMN_SETS = [`${GUIDE_COLUMNS}, submitted_at`, GUIDE_COLUMNS, GUID
 export async function withDocumentState(supabase: Supabase, rows: GuideRow[]): Promise<GuideRow[]> {
   if (!rows.length) return rows;
   const owners = rows.map((r) => r.owner_id);
-  const [copied, current, waiting] = await Promise.all([
+  const [copied, checks, waiting] = await Promise.all([
     copiedLegacyPaths(supabase, rows.flatMap((r) => [r.guide_private?.id_document_path, r.guide_private?.license_document_path, r.guide_private?.first_aid_document_path])),
-    currentLegacyKindChecks(supabase, owners),
+    legacyKindChecks(supabase, owners),
     waitingLegacyKinds(supabase, owners),
   ]);
+  // Fails closed: when either lookup could not be read, every old box is shown read-only.
+  const unknown = copied === null || checks === null;
   return rows.map((r) => ({
     ...r,
     docs: {
-      copied: [r.guide_private?.id_document_path, r.guide_private?.license_document_path, r.guide_private?.first_aid_document_path].filter((p): p is string => !!p && copied.has(p)),
-      current: current.get(r.owner_id) ?? {},
+      copied: [r.guide_private?.id_document_path, r.guide_private?.license_document_path, r.guide_private?.first_aid_document_path].filter((p): p is string => !!p && !!copied?.has(p)),
+      checks: checks?.get(r.owner_id) ?? {},
       waiting: [...(waiting.get(r.owner_id) ?? [])],
+      unknown,
     },
   }));
 }
@@ -219,7 +228,7 @@ function readiness(passed: string[], blocked: string[], single: string[]): Readi
   return { state: 'ready', passed, missing: [] };
 }
 
-export function guideReadiness(g: GuideRow): Readiness {
+export function guideReadiness(g: GuideRow, today: string = darToday()): Readiness {
   const passed: string[] = [];
   const blocked: string[] = [];
   const single: string[] = [];
@@ -229,12 +238,16 @@ export function guideReadiness(g: GuideRow): Readiness {
   if (g.identity_checked_at) passed.push('ID checked');
   else if (inDocuments('identity')) blocked.push('ID waiting in Documents. Check it there (Admin, Documents).');
   else blocked.push('ID not checked yet. Check it in Documents, or for an old upload open details, tick it and press "Save checks".');
-  if (g.licence_checked_at) passed.push('Licence checked');
+  const licenceExpired = !!g.licence_checked_at && !!g.licence_valid_until && g.licence_valid_until < today;
+  if (g.licence_checked_at && !licenceExpired) passed.push('Licence checked');
+  else if (licenceExpired) blocked.push(`Licence valid until ${adminDate(`${g.licence_valid_until}T12:00:00Z`)} has passed. Ask the guide for the new licence; check it in Documents.`);
   else if (inDocuments('guide_licence')) blocked.push('Licence waiting in Documents. Check it there (Admin, Documents).');
   else blocked.push('Licence not checked yet. Check it in Documents, or for an old upload open details, tick it and press "Save checks".');
   // S8: who finished steps 1 to 4 and pressed "Send for checking" (only once 20261203010200 is applied).
-  if (g.submitted_at) passed.push(`Sent for checking on ${adminDate(g.submitted_at)}`);
-  else if (g.submitted_at === null) single.push('Not sent for checking yet: steps 1 to 4 may not be finished.');
+  // Guides already waiting with steps 1 to 4 done were filled in when the migration ran (backfill).
+  const submitted = g.guide_private?.submitted_at;
+  if (submitted) passed.push(`Sent for checking on ${adminDate(submitted)}`);
+  else if (submitted === null || g.guide_private === null) single.push('Not sent for checking yet (the guide has not pressed "Send for checking").');
   if (g.guide_private?.registration_number?.trim()) passed.push('Registration number given');
   else single.push('No registration number given.');
   const skills = [...(g.female_guide ? ['Female guide'] : []), ...GUIDE_EXPERTISE.filter((e) => g.expertise.includes(e.id)).map((e) => e.label.en)];
@@ -303,7 +316,7 @@ export function jobReadiness(): Readiness {
 function toItem(item: ReviewItem, today: string): QueueItem {
   switch (item.kind) {
     case 'guide':
-      return { ...item, id: item.row.id, updatedAt: item.row.updated_at, since: item.row.created_at, name: item.row.display_name, sample: item.row.is_sample, readiness: guideReadiness(item.row) };
+      return { ...item, id: item.row.id, updatedAt: item.row.updated_at, since: item.row.created_at, name: item.row.display_name, sample: item.row.is_sample, readiness: guideReadiness(item.row, today) };
     case 'package':
       return { ...item, id: item.row.id, updatedAt: item.row.updated_at, since: item.row.updated_at, name: item.row.title, sample: !!item.row.guides?.is_sample, readiness: packageReadiness(item.row) };
     case 'business':

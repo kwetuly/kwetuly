@@ -45,6 +45,7 @@ const en = {
   vipCreate: 'After you save, please describe your VIP hosting as a trip, with its days and price. Kwetuly checks it before travellers see it.',
   vipOffNote: 'Switching this off hides your VIP hosting trip from travellers. Nothing is deleted.',
   vipError: 'Sorry, we could not change your VIP hosting. Please try again.',
+  vipClosed: 'VIP hosting is not open yet. You can keep it as a draft for now.',
   /** On My packages, reached from the switch (next=calls). */
   vipDescribe: 'Please describe your VIP hosting as a trip, with its days and price. Kwetuly checks it before travellers see it.',
   vipPartial: 'Your call settings were saved, but your VIP hosting was not changed. Please try the switch again.',
@@ -86,6 +87,7 @@ const sw: GuideSignupText = {
   vipCreate: 'Baada ya kuhifadhi, tafadhali eleza huduma yako ya mwenyeji wa VIP kama safari, pamoja na siku na bei yake. Kwetuly itaikagua kabla wasafiri hawajaiona.',
   vipOffNote: 'Ukizima hii, safari yako ya mwenyeji wa VIP itafichwa kwa wasafiri. Hakuna kitakachofutwa.',
   vipError: 'Samahani, hatukuweza kubadilisha huduma yako ya mwenyeji wa VIP. Tafadhali jaribu tena.',
+  vipClosed: 'Huduma ya mwenyeji wa VIP bado haijafunguliwa. Unaweza kuiweka kama rasimu kwa sasa.',
   vipDescribe: 'Tafadhali eleza huduma yako ya mwenyeji wa VIP kama safari, pamoja na siku na bei yake. Kwetuly itaikagua kabla wasafiri hawajaiona.',
   vipPartial: 'Mipangilio yako ya simu imehifadhiwa, lakini huduma yako ya mwenyeji wa VIP haikubadilishwa. Tafadhali jaribu kitufe hicho tena.',
 

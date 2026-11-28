@@ -6,6 +6,7 @@ import type { Dictionary } from '@/i18n/dictionaries';
 import type { Guide } from '@/lib/guides';
 import { Icon } from './icon';
 import { RatingSummary } from './stars';
+import { tanzaniaDay } from '@/lib/today';
 
 export function specialtyName(id: string, locale: Locale) {
   const s = GUIDE_SPECIALTIES.find((x) => x.id === id);
@@ -54,12 +55,14 @@ export function SampleBadge({ label }: { label: string }) {
 // (`showApproved`), an approved guide without both gets a neutral label that links to the checks; "Female guide"
 // is then shown in the "Stated by the guide" block instead, because the guide states it.
 // Green with a tick is kept for Kwetuly's own checks; what the guide states is grey.
-export function GuideBadges({ guide, t, showApproved }: { guide: Guide; t: Dictionary; showApproved?: boolean }) {
+export async function GuideBadges({ guide, t, showApproved }: { guide: Guide; t: Dictionary; showApproved?: boolean }) {
+  // A licence checked in Documents counts only until its valid-until date (Dar es Salaam day).
+  const today = await tanzaniaDay();
   return (
     <div className="flex flex-wrap gap-1.5">
       {guide.is_sample ? (
         <SampleBadge label={t.extras.sampleGuide} />
-      ) : guide.verification_status !== 'approved' ? null : hasIdAndLicenceCheck(guide) ? (
+      ) : guide.verification_status !== 'approved' ? null : hasIdAndLicenceCheck(guide, today) ? (
         <span className={`${pill} bg-mint text-forest`}><BadgeCheck className="size-3.5" aria-hidden /> {t.guides.idLicenceChecked}</span>
       ) : (
         showApproved && (

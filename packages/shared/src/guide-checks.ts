@@ -8,6 +8,11 @@ export type GuideCheckFields = {
   licence_checked_at: string | null;
   first_aid_checked_at: string | null;
   first_aid_valid_until: string | null; // yyyy-mm-dd
+  /**
+   * yyyy-mm-dd, from the current guide_licence check in person_document_checks (badge sync, S9).
+   * Null for a licence checked with the old ticks (no date). Optional: older selects do not read it.
+   */
+  licence_valid_until?: string | null;
 };
 
 export type GuideCheck = { id: GuideCheckId; checkedAt: string; validUntil: string | null };
@@ -20,7 +25,9 @@ function isExpired(validUntil: string | null, today: Date) {
 export function guideChecks(guide: GuideCheckFields, today = new Date()): GuideCheck[] {
   const checks: GuideCheck[] = [];
   if (guide.identity_checked_at) checks.push({ id: 'identity', checkedAt: guide.identity_checked_at, validUntil: null });
-  if (guide.licence_checked_at) checks.push({ id: 'licence', checkedAt: guide.licence_checked_at, validUntil: null });
+  if (guide.licence_checked_at && !isExpired(guide.licence_valid_until ?? null, today)) {
+    checks.push({ id: 'licence', checkedAt: guide.licence_checked_at, validUntil: guide.licence_valid_until ?? null });
+  }
   if (guide.first_aid_checked_at && !isExpired(guide.first_aid_valid_until, today)) {
     checks.push({ id: 'firstAid', checkedAt: guide.first_aid_checked_at, validUntil: guide.first_aid_valid_until });
   }
@@ -36,12 +43,16 @@ export function hasRecordedCheck(guide: GuideCheckFields, today = new Date()) {
 }
 
 /**
- * The "ID and licence checked" badge: only when both the identity and the licence check are on record.
- * Callers also require an approved, non-sample guide.
+ * The "ID and licence checked" badge: only when both the identity and the licence check are on record,
+ * and the licence has not passed its valid-until date (when it has one) on `today` (YYYY-MM-DD, the
+ * Dar es Salaam day: tanzaniaToday()). Callers also require an approved, non-sample guide.
+ * `today` is passed in, never read here, so server pages can use a cached day and still prerender.
+ * Without a `today`, a dated licence does not count (fail closed).
  */
-export function hasIdAndLicenceCheck(guide: Pick<GuideCheckFields, 'identity_checked_at' | 'licence_checked_at'>) {
-  // Identity and licence checks do not expire, so no date is needed (pages can still be prerendered).
-  return !!guide.identity_checked_at && !!guide.licence_checked_at;
+export function hasIdAndLicenceCheck(guide: Pick<GuideCheckFields, 'identity_checked_at' | 'licence_checked_at' | 'licence_valid_until'>, today?: string) {
+  if (!guide.identity_checked_at || !guide.licence_checked_at) return false;
+  if (!guide.licence_valid_until) return true;
+  return !!today && guide.licence_valid_until >= today;
 }
 
 export type DocumentStatus = 'checked' | 'waiting' | 'missing' | 'expired';

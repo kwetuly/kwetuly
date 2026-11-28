@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 import Animated, { Easing, ReduceMotion, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Link } from 'expo-router';
 import { Image } from 'expo-image';
-import { TOUR_TYPES, formatPrice, hasIdAndLicenceCheck, formatUsd, groupPriceOnRequest, specialtyPhoto, tourSummary, tourTitle, tripPhoto, verifiedPrice, type Photo } from '@kwetuly/shared';
+import { TOUR_TYPES, formatPrice, hasIdAndLicenceCheck, tanzaniaToday, formatUsd, groupPriceOnRequest, specialtyPhoto, tourSummary, tourTitle, tripPhoto, verifiedPrice, type Photo } from '@kwetuly/shared';
 import { photoSource } from '@/lib/photos';
 import type { GroupTrip, Guide, Tour } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
@@ -44,7 +44,7 @@ export function GuideCard({ guide }: { guide: Guide }) {
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: layout.inlineGap }}>
           {guide.is_sample ? (
             <Badge label={t.extras.sampleGuide} tone="sand" />
-          ) : guide.verification_status === 'approved' && hasIdAndLicenceCheck(guide) ? (
+          ) : guide.verification_status === 'approved' && hasIdAndLicenceCheck(guide, tanzaniaToday()) ? (
             <Badge label={t.guides.idLicenceChecked} icon={GLYPHS.check} />
           ) : null}
           {/* Stated by the guide, so grey, not green. */}

@@ -1,6 +1,6 @@
 // More data access: reviews, calls, enquiries, Guide Hub, guide profile, organiser tools and business tools.
 // Same tables and rules as the website; row-level security enforces who may do what.
-import { isDisplayNameReservedError, isReservedDisplayName, normaliseWebsite, normalizePhone, type GuideCheckFields } from '@kwetuly/shared';
+import { isDisplayNameReservedError, isReservedDisplayName, normaliseWebsite, normalizePhone, type GuideCheckFields, isMissingFunctionError } from '@kwetuly/shared';
 import { supabase } from './supabase';
 
 function check(error: { message: string } | null) {
@@ -219,7 +219,7 @@ type DocumentPath = 'id_document_path' | 'license_document_path' | 'first_aid_do
 export async function getMyGuide(userId: string): Promise<{ guide: MyGuide | null; details: GuidePrivate | null }> {
   const { data: guide, error } = await supabase
     .from('guides')
-    .select('id, slug, display_name, photo_url, headline, bio, base_region, regions, specialties, languages, expertise, female_guide, open_to_partners, max_group_size, years_experience, summits, certifications, association, has_vehicle, visibility, verification_status, call_enabled, call_price_usd, call_minutes, call_topics, identity_checked_at, licence_checked_at, first_aid_checked_at, first_aid_valid_until')
+    .select('id, slug, display_name, photo_url, headline, bio, base_region, regions, specialties, languages, expertise, female_guide, open_to_partners, max_group_size, years_experience, summits, certifications, association, has_vehicle, visibility, verification_status, call_enabled, call_price_usd, call_minutes, call_topics, identity_checked_at, licence_checked_at, licence_valid_until, first_aid_checked_at, first_aid_valid_until')
     .eq('owner_id', userId)
     .maybeSingle();
   check(error);
@@ -277,7 +277,10 @@ export async function saveGuideProfile(
 
 /** Step 4 "Send for checking": the server checks steps 1 to 4 again and records the time (S8). */
 export async function submitGuideForChecking() {
-  check((await supabase.rpc('submit_guide_for_checking')).error);
+  const { error } = await supabase.rpc('submit_guide_for_checking');
+  // Before 20261203010200 is applied the function is missing: then sending works as before (QA N2).
+  if (error && isMissingFunctionError(error)) return;
+  check(error);
 }
 
 export type GuideCalls = { call_enabled: boolean; call_price_usd: number | null; call_minutes: number; call_topics: string[] };

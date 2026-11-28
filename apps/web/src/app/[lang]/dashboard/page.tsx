@@ -225,6 +225,7 @@ async function GuideEditor({
       ['pl_website', 'pl_website_blocked', 'pl_google', 'pl_youtube', 'pl_instagram', 'pl_facebook', 'pl_tiktok', 'pl_save', 'pl_off'].map((code) => [code, profileLinkErrorMessage(code, locale) ?? pl.saveError]),
     ),
     vip: s.vipError,
+    vip_closed: s.vipClosed,
     send: s.sendError,
     vip_partial: s.vipPartial,
   };

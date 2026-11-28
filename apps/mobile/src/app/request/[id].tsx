@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { Redirect, Link, Stack, router, useLocalSearchParams } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { approxTzs, formatUsd, hasIdAndLicenceCheck, isDisplayNameReservedError, type Dictionary, type Locale } from '@kwetuly/shared';
+import { approxTzs, formatUsd, hasIdAndLicenceCheck, tanzaniaToday, isDisplayNameReservedError, type Dictionary, type Locale } from '@kwetuly/shared';
 import { BookingTicket } from '@/components/booking-ticket';
 import { PayDeposit } from '@/components/pay-deposit';
 import { SignInPrompt } from '@/components/sign-in-prompt';
@@ -142,7 +142,7 @@ function OfferRow({ offer }: { offer: TripOffer }) {
             <Text style={type.cardTitle}>{offer.company_name}</Text>
           )}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
-            {offer.guides && !offer.guides.is_sample && offer.guides.verification_status === 'approved' && hasIdAndLicenceCheck(offer.guides) && <Badge label={t.guides.idLicenceChecked} icon={GLYPHS.check} />}
+            {offer.guides && !offer.guides.is_sample && offer.guides.verification_status === 'approved' && hasIdAndLicenceCheck(offer.guides, tanzaniaToday()) && <Badge label={t.guides.idLicenceChecked} icon={GLYPHS.check} />}
             {offer.guides?.rating_count ? <Stars value={offer.guides.rating_avg ?? 0} /> : null}
           </View>
         </View>

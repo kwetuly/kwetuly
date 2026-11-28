@@ -1,5 +1,8 @@
 -- STATUS: NOT APPLIED anywhere. Walter pastes live SQL himself; run it on a test project first, then
 -- supabase/checks/guide_documents_tests.sql, then the security advisors.
+-- RELEASE ORDER: apply 20261203010000 (this file), 20261203010100 (only once Walter approves the copy)
+-- and 20261203010200 BEFORE deploying the website or releasing the app built from this branch: their
+-- screens read guides.licence_valid_until, person_documents.copied_from and guide_private.submitted_at.
 -- Needs (in this order, all before this file): 20261012000200_guides.sql (guide_private and its guard),
 -- 20261014000600_guide_checks.sql, 20261016001000_sample_guides_packages_groups.sql (guides.is_sample),
 -- 20261122000000_person_documents_identifiers.sql (person_documents, person_document_checks,
@@ -30,13 +33,16 @@
 --      longer write a new path there (clearing one stays possible; trying to set one raises a clear
 --      error, so an old app version is told instead of losing the file silently); new uploads go to
 --      person_documents. Admin notes stay admin-only, as before.
---   7. Badge sync (Walter, yes): guides.identity_checked_at, licence_checked_at, first_aid_checked_at
---      and first_aid_valid_until follow the current person_document_checks of kinds identity,
---      guide_licence and first_aid: set when a check starts (accept), cleared when the current check
---      ends (admin_end_check) and no other current check of that kind remains. Cards, the approve
---      rule and the "ID and licence checked" badge keep reading those fields, so they agree with the
---      public lines. Known gap: an identity or licence check whose valid_until passes is not ended by
---      anything today, so its field stays set (as with the old system); guide_public_checks hides it.
+--   7. Badge sync (Walter, yes): guides.identity_checked_at, licence_checked_at, first_aid_checked_at,
+--      first_aid_valid_until and the new guides.licence_valid_until follow the current
+--      person_document_checks of kinds identity, guide_licence and first_aid: set when a check starts
+--      (accept), cleared when the current check ends (admin_end_check) and no other current check of
+--      that kind remains. Cards, the approve rule and the "ID and licence checked" badge keep reading
+--      those fields, so they agree with the public lines; a licence past licence_valid_until (Dar es
+--      Salaam day) no longer counts for the badge (hasIdAndLicenceCheck) or for approval.
+--      Once a person has a check row of one of these kinds, only security definer functions and
+--      service_role may change that kind's field on their guide row (the old admin ticks on the
+--      website run as authenticated and are refused), so the field always follows the check.
 --   8. A copied row (copied_from = 'guide_private') that is withdrawn, rejected or expired, or whose
 --      file is removed, clears the matching old guide_private path, so no old screen points at a file
 --      the sweep deletes (security review M2).
@@ -57,6 +63,9 @@
 --   alter table public.person_documents drop constraint person_documents_path_shape, add constraint
 --     person_documents_path_shape check (path ~ ('^' || user_id::text || '/' || id::text || '\.(jpg|jpeg|png|webp|pdf)$'));
 --     (fails while copied rows exist: undo the copy script first)
+--   drop trigger guides_guard_check_sync on public.guides;
+--   drop function private.guard_guide_check_sync();
+--   alter table public.guides drop column licence_valid_until;
 --   drop trigger person_checks_sync_guide_insert on public.person_document_checks;
 --   drop trigger person_checks_sync_guide_end on public.person_document_checks;
 --   drop function private.sync_guide_check_fields();
@@ -309,6 +318,65 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 7. Badge sync: guides.*_checked_at follow the current checks (Walter, yes)
 -- ---------------------------------------------------------------------------
+alter table public.guides add column licence_valid_until date;
+
+comment on column public.guides.licence_valid_until is
+  'Valid-until date of the current guide_licence check (badge sync). Null for an old tick without a date. Set only by private.sync_guide_check_fields().';
+
+-- Clients (anon, authenticated: guides and admins on the website or app) never write
+-- licence_valid_until, and never change a check field of a kind that has person_document_checks
+-- rows for the guide's owner. Runs after guides_guard_admin_fields (name order), so it sees what that
+-- older guard kept. Not security definer; the lookup goes through the definer helper below.
+create or replace function private.guide_has_check_row(p_user uuid, p_kind public.person_document_kind)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.person_document_checks c
+    where c.user_id = p_user and c.kind = p_kind and c.provider_id is null);
+$$;
+
+revoke execute on function private.guide_has_check_row(uuid, public.person_document_kind) from public, anon;
+grant execute on function private.guide_has_check_row(uuid, public.person_document_kind) to authenticated;
+
+create or replace function private.guard_guide_check_sync()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if tg_op = 'INSERT' then
+    new.licence_valid_until := null;
+    return new;
+  end if;
+  if new.licence_valid_until is distinct from old.licence_valid_until then
+    raise exception 'Checks are recorded in Documents' using errcode = '42501';
+  end if;
+  if (new.identity_checked_at is distinct from old.identity_checked_at
+      and private.guide_has_check_row(old.owner_id, 'identity'))
+     or (new.licence_checked_at is distinct from old.licence_checked_at
+         and private.guide_has_check_row(old.owner_id, 'guide_licence'))
+     or ((new.first_aid_checked_at is distinct from old.first_aid_checked_at
+          or new.first_aid_valid_until is distinct from old.first_aid_valid_until)
+         and private.guide_has_check_row(old.owner_id, 'first_aid')) then
+    raise exception 'This check is recorded in Documents. Change it there.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+revoke execute on function private.guard_guide_check_sync() from public, anon, authenticated;
+
+create trigger guides_guard_check_sync
+  before insert or update on public.guides
+  for each row execute function private.guard_guide_check_sync();
+
 -- Security definer (role postgres), so the guides guard lets it write the check fields. It writes
 -- only the guide row of the check's person (owner_id = user_id) and only these four fields.
 create or replace function private.sync_guide_check_fields()
@@ -333,7 +401,7 @@ begin
   if new.kind = 'identity' then
     update public.guides set identity_checked_at = v_at where owner_id = new.user_id;
   elsif new.kind = 'guide_licence' then
-    update public.guides set licence_checked_at = v_at where owner_id = new.user_id;
+    update public.guides set licence_checked_at = v_at, licence_valid_until = v_until where owner_id = new.user_id;
   else
     update public.guides set first_aid_checked_at = v_at, first_aid_valid_until = v_until where owner_id = new.user_id;
   end if;

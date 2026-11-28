@@ -2,7 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { revalidateTag, updateTag } from 'next/cache';
-import { CALL_TOPICS, GUIDE_EXPERTISE, GUIDE_LANGUAGES, GUIDE_LINK_KINDS, GUIDE_SPECIALTIES, REGIONS, SWITCHED_GUIDE_LINK_KINDS, isDisplayNameReservedError, vipChange, type VipChange, type VipPackage } from '@kwetuly/shared';
+import { CALL_TOPICS, GUIDE_EXPERTISE, GUIDE_LANGUAGES, GUIDE_LINK_KINDS, GUIDE_SPECIALTIES, REGIONS, SWITCHED_GUIDE_LINK_KINDS, isDisplayNameReservedError, vipChange, type VipChange, type VipPackage, isMissingFunctionError, isVipClosedError } from '@kwetuly/shared';
 import { defaultLocale, hasLocale } from '@/i18n/config';
 import { GUIDE_STEPS, guideStep, type GuideStep } from '@/lib/guide-steps';
 import { requireOnboarded } from '@/lib/auth';
@@ -218,7 +218,7 @@ async function saveGuideStep(formData: FormData) {
       // Put the call settings back as they were, so the step saved nothing. If that fails too, say
       // plainly that the call settings were saved but VIP hosting was not changed.
       const { error: restoreError } = savedCalls ? await supabase.from('guides').update(savedCalls).eq('id', guideId!) : { error: null };
-      fail(restoreError ? 'vip_partial' : 'vip');
+      fail(restoreError ? 'vip_partial' : isVipClosedError(vipError) ? 'vip_closed' : 'vip');
     }
     revalidateTag('packages', 'max');
   }
@@ -248,7 +248,8 @@ async function saveGuideStep(formData: FormData) {
   if (step === 'trips' && formData.get('send') === '1') {
     // The server checks steps 1 to 4 again and records the time (submit_guide_for_checking, S8).
     const { error: sendError } = await supabase.rpc('submit_guide_for_checking');
-    if (sendError) fail('send');
+    // Before 20261203010200 is applied the function is missing: then sending works as before (QA N2).
+    if (sendError && !isMissingFunctionError(sendError)) fail('send');
     redirect(`${back}?sent=1`);
   }
   // On to the next step, or back to the overview after the last one.
