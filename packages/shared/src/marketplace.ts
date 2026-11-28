@@ -57,6 +57,8 @@ export const marketplaceErrorCodes = [
   'changed',
   'photo_not_pending',
   'photo_not_approved',
+  'review_only',
+  'text_length',
 ] as const;
 export type MarketplaceErrorCode = (typeof marketplaceErrorCodes)[number] | 'generic';
 
@@ -72,6 +74,15 @@ export function isMarketplaceCategory(value: unknown): value is MarketplaceCateg
   return typeof value === 'string' && (marketplaceCategories as readonly string[]).includes(value);
 }
 
+/**
+ * Trims the white space the SQL trims (private.listing_trim): space, tab, line feed, carriage return,
+ * vertical tab, form feed and no-break space. Other Unicode spaces are kept, as in the SQL.
+ */
+const TRIM_EDGES = /^[ \t\n\r\v\f\xa0]+|[ \t\n\r\v\f\xa0]+$/g;
+export function listingTrim(text: string): string {
+  return text.replace(TRIM_EDGES, '');
+}
+
 export type ListingSpec = { key: string; value: string };
 
 /**
@@ -81,8 +92,8 @@ export type ListingSpec = { key: string; value: string };
 export function cleanSpecs(rows: { key?: unknown; value?: unknown }[]): ListingSpec[] | null {
   const out: ListingSpec[] = [];
   for (const row of rows) {
-    const key = typeof row.key === 'string' ? row.key.trim() : '';
-    const value = typeof row.value === 'string' ? row.value.trim() : '';
+    const key = typeof row.key === 'string' ? listingTrim(row.key) : '';
+    const value = typeof row.value === 'string' ? listingTrim(row.value) : '';
     if (!key && !value) continue;
     if (!key || !value) return null;
     if ([...key].length > MARKETPLACE_LIMITS.specKeyMax || [...value].length > MARKETPLACE_LIMITS.specValueMax) return null;
@@ -101,7 +112,7 @@ export function specsOk(specs: unknown): boolean {
     const { key, value } = s as Record<string, unknown>;
     if (typeof key !== 'string' || typeof value !== 'string') return false;
     // As the SQL: the stored text counts towards the limit; only spaces is refused.
-    return key.trim() !== '' && [...key].length <= MARKETPLACE_LIMITS.specKeyMax && value.trim() !== '' && [...value].length <= MARKETPLACE_LIMITS.specValueMax;
+    return listingTrim(key) !== '' && [...key].length <= MARKETPLACE_LIMITS.specKeyMax && listingTrim(value) !== '' && [...value].length <= MARKETPLACE_LIMITS.specValueMax;
   });
 }
 
@@ -112,7 +123,7 @@ export function variantOptionsOk(options: unknown): boolean {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return false;
   return Object.entries(options).every(([k, v]) => {
     if (!(variantOptionKeys as readonly string[]).includes(k) || typeof v !== 'string') return false;
-    return v.trim() !== '' && [...v].length <= MARKETPLACE_LIMITS.variantOptionMax;
+    return listingTrim(v) !== '' && [...v].length <= MARKETPLACE_LIMITS.variantOptionMax;
   });
 }
 

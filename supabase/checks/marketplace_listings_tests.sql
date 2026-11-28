@@ -72,7 +72,7 @@ select pg_temp.check((select bool_and(prosecdef and proconfig @> array['search_p
                       where oid in ('private.listing_seller(uuid, uuid)'::regprocedure, 'private.listing_public(uuid)'::regprocedure,
                                     'public.admin_review_listing(uuid, text, text, timestamptz, uuid[])'::regprocedure,
                                     'public.admin_publish_product_media(uuid)'::regprocedure,
-                                    'public.admin_listing_queue(int)'::regprocedure, 'public.listing_review(uuid)'::regprocedure,
+                                    'public.admin_listing_queue(int, uuid)'::regprocedure, 'public.listing_review(uuid)'::regprocedure,
                                     'private.lead_target_ok(uuid, uuid, uuid)'::regprocedure)),
                      'security definer functions have an empty search_path');
 
@@ -122,6 +122,14 @@ insert into public.guides (id, owner_id, slug, display_name, base_region, verifi
 values ('b0b0b0b0-0000-4000-8000-0000000000b2', 'd2d2d2d2-0000-4000-8000-0000000000d2', 'mk-test-guide', 'MK Test Guide', 'Arusha', 'approved'),
        ('b0b0b0b0-0000-4000-8000-0000000000b3', 'd3d3d3d3-0000-4000-8000-0000000000d3', 'mk-pending-guide', 'MK Pending Guide', 'Moshi', 'pending');
 
+-- The Shop is the shop_provider setting or a 'merch' business of an admin, not any 'merch' business
+-- (security Low 3). a5: a 'merch' business of a non-admin, made by postgres.
+insert into public.providers (id, owner_id, business_name, base_region, business_type, verification_status)
+values ('a0a0a0a0-0000-4000-8000-0000000000a5', 'd1d1d1d1-0000-4000-8000-0000000000d1', 'MK Test Prints', 'Moshi', 'merch', 'approved');
+select pg_temp.check(private.provider_is_shop('a0a0a0a0-0000-4000-8000-0000000000a4'), 'admin''s merch business is the Shop');
+select pg_temp.check(not private.provider_is_shop('a0a0a0a0-0000-4000-8000-0000000000a5'), 'a non-admin''s merch business is not the Shop');
+select pg_temp.check(not private.provider_is_shop('a0a0a0a0-0000-4000-8000-0000000000a1'), 'a gear shop is not the Shop');
+
 -- 1. Business seller ---------------------------------------------------------------------------
 select set_config('request.jwt.claims', '{"sub":"d1d1d1d1-0000-4000-8000-0000000000d1","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
@@ -148,6 +156,12 @@ select pg_temp.expect_error($q$insert into public.listings (provider_id, categor
   'category outside the list', '23514', 'listings_category_check');
 select pg_temp.expect_error($q$insert into public.listings (provider_id, category, title, specs) values ('a0a0a0a0-0000-4000-8000-0000000000a1', 'camping', 'Bad specs', '[{"key": "k"}]')$q$,
   'specs without value', '23514');
+select pg_temp.expect_error($q$insert into public.listings (provider_id, category, title, specs) values ('a0a0a0a0-0000-4000-8000-0000000000a1', 'camping', 'Tab specs', jsonb_build_array(jsonb_build_object('key', E'\t\n', 'value', 'x')))$q$,
+  'spec key of only tab and line break refused (QA Low 3)', '23514', 'listings_specs_check');
+select pg_temp.expect_error($q$insert into public.listings (provider_id, category, title) values ('a0a0a0a0-0000-4000-8000-0000000000a1', 'camping', E' a\t ')$q$,
+  'title of one letter and white space refused', '23514', 'marketplace:text_length');
+select pg_temp.expect_error($q$insert into public.listings (provider_id, category, title) values ('a0a0a0a0-0000-4000-8000-0000000000a1', 'camping', repeat('t', 121))$q$,
+  'title over 120 refused', '23514', 'marketplace:text_length');
 select pg_temp.expect_error($q$insert into public.listings (provider_id, category, title, price_per_day_tzs) values ('a0a0a0a0-0000-4000-8000-0000000000a1', 'camping', 'Per day on sale', 1000)$q$,
   'per-day price only for rentals', '23514', 'listings_rent_fields');
 select pg_temp.expect_error($q$insert into public.listings (provider_id, category, title) values ('a0a0a0a0-0000-4000-8000-0000000000a4', 'clothing', 'Shop item')$q$,
@@ -177,6 +191,25 @@ select pg_temp.check((select count(*) = 0 from public.admin_review_listing('c0c0
 reset role;
 select pg_temp.check((select status = 'approved' and reviewed_at = now() and reviewed_by = 'd4d4d4d4-0000-4000-8000-0000000000d4'
                       from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'), 'approved, with time and reviewer');
+
+-- Only admin_review_listing approves or rejects: a direct update by a two-step admin is refused (security Medium).
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$update public.listings set status = 'rejected' where id = 'c0c0c0c0-0000-4000-8000-000000000001'$q$,
+  'admin cannot reject by a direct update', '42501', 'marketplace:review_only');
+select pg_temp.expect_error($q$insert into public.listings (provider_id, category, title, status) values ('a0a0a0a0-0000-4000-8000-0000000000a4', 'clothing', 'MK shop cap', 'approved')$q$,
+  'admin cannot insert an approved item directly', '42501', 'marketplace:review_only');
+update public.listings set stock = 7 where id = 'c0c0c0c0-0000-4000-8000-000000000001';
+reset role;
+select pg_temp.check((select status = 'approved' and stock = 7 from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
+                     'admin may still edit other fields');
+update public.listings set status = 'pending' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000001'$q$,
+  'admin cannot approve by a direct update', '42501', 'marketplace:review_only');
+select count(*) from public.admin_review_listing('c0c0c0c0-0000-4000-8000-000000000001', 'approved', 'Looks fine', now());
+reset role;
 
 -- A one-step admin session is not trusted: the Kwetuly Shop is refused.
 select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal1"}', true);
@@ -258,7 +291,60 @@ set local role authenticated;
 select pg_temp.expect_error($q$insert into public.listing_variants (listing_id, label) values ('c0c0c0c0-0000-4000-8000-000000000005', 'Size M')$q$,
   'variant on the Kwetuly Shop refused', '42501', 'marketplace:shop_reserved');
 reset role;
+
+-- The Shop's items, variants and photos are deleted only by trusted callers (QA Medium 2).
+insert into public.listing_variants (id, listing_id, label) values ('e0e0e0e0-0000-4000-8000-000000000005', 'c0c0c0c0-0000-4000-8000-000000000005', 'Size M');
+insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, consent_version)
+values ('f0f0f0f0-0000-4000-8000-000000000005', 'd4d4d4d4-0000-4000-8000-0000000000d4', 'listing', 'c0c0c0c0-0000-4000-8000-000000000005', 'product',
+        'd4d4d4d4-0000-4000-8000-0000000000d4/f0f0f0f0-0000-4000-8000-000000000005.webp',
+        'd4d4d4d4-0000-4000-8000-0000000000d4/f0f0f0f0-0000-4000-8000-000000000005-thumb.webp', 'photo-consent-2026-11');
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$delete from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000005'$q$,
+  'Shop item delete refused', '42501', 'marketplace:shop_reserved');
+select pg_temp.expect_error($q$delete from public.listing_variants where id = 'e0e0e0e0-0000-4000-8000-000000000005'$q$,
+  'Shop variant delete refused', '42501', 'marketplace:shop_reserved');
+select pg_temp.expect_error($q$select * from public.remove_my_media('f0f0f0f0-0000-4000-8000-000000000005')$q$,
+  'Shop photo removal refused', '42501', 'marketplace:shop_reserved');
+reset role;
+select pg_temp.check(exists (select 1 from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000005')
+                     and exists (select 1 from public.listing_variants where id = 'e0e0e0e0-0000-4000-8000-000000000005'),
+                     'Shop item and variant kept');
+
+-- Deleting a variant moves the item's updated_at, not its status (security Low 1).
+alter table public.listings disable trigger listings_updated_at;
+update public.listings set updated_at = now() - interval '1 day' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
+alter table public.listings enable trigger listings_updated_at;
+select set_config('request.jwt.claims', '{"sub":"d1d1d1d1-0000-4000-8000-0000000000d1","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+delete from public.listing_variants where id = 'e0e0e0e0-0000-4000-8000-000000000001';
+reset role;
+select pg_temp.check((select updated_at = now() and status = 'pending' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
+                     'variant delete moved updated_at and kept the status');
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$select * from public.admin_review_listing('c0c0c0c0-0000-4000-8000-000000000001', 'approved', null, now() - interval '12 hours')$q$,
+  'review of a version from before the variant delete refused', '40001', 'marketplace:changed');
+reset role;
 update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
+
+-- Old rows outside the length rules never block hiding or the sample label (QA Low 4). Made as an old row
+-- would be: with the item guard switched off for this one insert.
+alter table public.listings disable trigger listings_guard;
+insert into public.listings (id, provider_id, category, title, status, is_published)
+values ('c0c0c0c0-0000-4000-8000-000000000006', 'a0a0a0a0-0000-4000-8000-0000000000a1', 'curios', repeat('o', 130), 'approved', true);
+alter table public.listings enable trigger listings_guard;
+select set_config('request.jwt.claims', '{"sub":"d1d1d1d1-0000-4000-8000-0000000000d1","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+update public.listings set is_published = false where id = 'c0c0c0c0-0000-4000-8000-000000000006';
+select pg_temp.expect_error($q$update public.listings set title = repeat('o', 131) where id = 'c0c0c0c0-0000-4000-8000-000000000006'$q$,
+  'a new too-long title is still refused', '23514', 'marketplace:text_length');
+reset role;
+update public.providers set is_sample = true where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+select pg_temp.check((select is_sample and not is_published and status = 'approved' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000006'),
+                     'old long-title row hidden and labelled without errors');
+update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+delete from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000006';
 
 -- 4. Guide seller, limits and unapproved sellers --------------------------------------------------------
 select set_config('request.jwt.claims', '{"sub":"d2d2d2d2-0000-4000-8000-0000000000d2","role":"authenticated","aal":"aal1"}', true);
@@ -352,7 +438,7 @@ reset role;
 
 select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
 set local role authenticated;
-select pg_temp.check((select q.pending_photos = 2 and q.seen_updated_at = now() from public.admin_listing_queue(500) q
+select pg_temp.check((select q.pending_photos = 2 and q.seen_updated_at = now() from public.admin_listing_queue(1, 'c0c0c0c0-0000-4000-8000-000000000002') q
                       where q.listing_id = 'c0c0c0c0-0000-4000-8000-000000000002'), 'queue lists the item with its photos');
 select pg_temp.expect_error($q$select * from public.admin_review_listing('c0c0c0c0-0000-4000-8000-000000000002', 'approved', null, now(),
   array['c0c0c0c0-0000-4000-8000-000000000001']::uuid[])$q$, 'photo of another item refused', '23514', 'marketplace:photo_not_pending');
@@ -377,6 +463,18 @@ select pg_temp.expect_error($q$select * from public.admin_publish_product_media(
   'copy of another size refused', '23514', 'media:file_changed');
 reset role;
 update storage.objects set metadata = metadata || '{"size": 50000}' where bucket_id = 'media' and name = (select path from t_ids where k = 'p2');
+-- eTag (security Low 2): two different MD5 values are refused; a value that is not an MD5 is not compared.
+update storage.objects set metadata = metadata || '{"eTag": "\"0123456789abcdef0123456789abcdef\""}'
+where bucket_id = 'media-pending' and name = (select path from t_ids where k = 'p2');
+update storage.objects set metadata = metadata || '{"eTag": "\"fedcba9876543210fedcba9876543210\""}'
+where bucket_id = 'media' and name = (select path from t_ids where k = 'p2');
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$select * from public.admin_publish_product_media((select id from t_ids where k = 'p2'))$q$,
+  'copy with another MD5 refused', '23514', 'media:file_changed');
+reset role;
+update storage.objects set metadata = metadata || '{"eTag": "\"fedcba9876543210-2\""}'
+where bucket_id = 'media' and name = (select path from t_ids where k = 'p2');
 select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
 set local role authenticated;
 select pg_temp.check((select bucket = 'media-pending' from public.admin_publish_product_media((select id from t_ids where k = 'p2'))), 'published');
@@ -394,7 +492,42 @@ select public.reorder_media('listing', 'c0c0c0c0-0000-4000-8000-000000000002', '
 reset role;
 select pg_temp.check((select is_main from public.media where id = (select id from t_ids where k = 'p2')), 'main stays the checked photo');
 select pg_temp.check((select sort = 0 from public.media where id = (select id from t_ids where k = 'p1')), 'order saved');
+select set_config('request.jwt.claims', '{"sub":"d2d2d2d2-0000-4000-8000-0000000000d2","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$update public.media set is_main = true where id = (select id from t_ids where k = 'p1')$q$,
+  'a pending photo cannot be made main directly (security Low 4)', '23514', 'media:main_not_checked');
+reset role;
 
+-- Publish marks: only the photos the admin saw; cleared when the item leaves approved (security Low 5).
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select count(*) from public.admin_review_listing('c0c0c0c0-0000-4000-8000-000000000002', 'approved', null, now(),
+                                                 array[(select id from t_ids where k = 'p1')]);
+reset role;
+select pg_temp.check((select publish_ok_at is not null from public.media where id = (select id from t_ids where k = 'p1')), 'p1 marked');
+select set_config('request.jwt.claims', '{"sub":"d2d2d2d2-0000-4000-8000-0000000000d2","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+update public.listings set price_per_day_usd = 13 where id = 'c0c0c0c0-0000-4000-8000-000000000002';
+reset role;
+select pg_temp.check((select status = 'pending' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000002')
+                     and (select publish_ok_at is null from public.media where id = (select id from t_ids where k = 'p1')),
+                     'edit sends the item back and clears the publish mark');
+-- While the item waits, the seller may choose the pending photo as main (QA re-check Medium 1) ...
+select set_config('request.jwt.claims', '{"sub":"d2d2d2d2-0000-4000-8000-0000000000d2","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select public.reorder_media('listing', 'c0c0c0c0-0000-4000-8000-000000000002', 'product',
+                            array[(select id from t_ids where k = 'p1'), (select id from t_ids where k = 'p2')]);
+reset role;
+select pg_temp.check((select is_main from public.media where id = (select id from t_ids where k = 'p1')), 'pending photo main while the item waits');
+-- ... and approval brings back a checked main photo; p1 was not seen this time, so it gets no mark.
+select set_config('request.jwt.claims', '{"sub":"d4d4d4d4-0000-4000-8000-0000000000d4","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.check((select count(*) = 0 from public.admin_review_listing('c0c0c0c0-0000-4000-8000-000000000002', 'approved', null, now())),
+                     'approval with no photos seen');
+reset role;
+select pg_temp.check((select is_main from public.media where id = (select id from t_ids where k = 'p2'))
+                     and (select not is_main and publish_ok_at is null from public.media where id = (select id from t_ids where k = 'p1')),
+                     'approval makes the checked photo main again');
 select pg_temp.check(private.media_path_deletable('media-pending', (select path from t_ids where k = 'p2')), 'pending copy may be deleted');
 select pg_temp.check(not private.media_path_deletable('media', (select path from t_ids where k = 'p2')), 'public copy kept');
 select pg_temp.check(exists (select 1 from private.media_sweep_hits() s where s.bucket_id = 'media-pending'
@@ -433,9 +566,20 @@ values ('b0b0b0b0-0000-4000-8000-0000000000b2', 'c0c0c0c0-0000-4000-8000-0000000
 select pg_temp.expect_error($q$insert into public.leads (provider_id, listing_id, traveler_id, source, traveler_name)
   values ('a0a0a0a0-0000-4000-8000-0000000000a1', 'c0c0c0c0-0000-4000-8000-000000000002', 'd5d5d5d5-0000-4000-8000-0000000000d5', 'contact_form', 'MK')$q$,
   'item of another seller refused', '42501');
-update public.leads set listing_snapshot = '{"title": "changed"}' where traveler_id = 'd5d5d5d5-0000-4000-8000-0000000000d5';
 reset role;
-select pg_temp.check((select listing_snapshot ->> 'title' = 'MK test sleeping bag, warm' and (listing_snapshot ->> 'price_per_day_usd')::numeric = 12
+-- Clients have no update policy on leads. To reach the trigger as a signed-in caller, this test adds one
+-- for the transaction only (rolled back) (QA re-check Low 1).
+create policy "MK test: update own leads" on public.leads for update to authenticated
+  using (traveler_id = (select auth.uid())) with check (traveler_id = (select auth.uid()));
+select set_config('request.jwt.claims', '{"sub":"d5d5d5d5-0000-4000-8000-0000000000d5","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+update public.leads set listing_snapshot = '{"title": "changed"}', message = 'Is it free in April?'
+where traveler_id = 'd5d5d5d5-0000-4000-8000-0000000000d5';
+reset role;
+select pg_temp.check((select message = 'Is it free in April?' from public.leads where traveler_id = 'd5d5d5d5-0000-4000-8000-0000000000d5'),
+                     'the test update reached the row');
+drop policy "MK test: update own leads" on public.leads;
+select pg_temp.check((select listing_snapshot ->> 'title' = 'MK test sleeping bag, warm' and (listing_snapshot ->> 'price_per_day_usd')::numeric = 13
                       from public.leads where traveler_id = 'd5d5d5d5-0000-4000-8000-0000000000d5'),
                      'title and price recorded by the server; the traveller cannot change them');
 

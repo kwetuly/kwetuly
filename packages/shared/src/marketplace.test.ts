@@ -6,6 +6,7 @@ import {
   bannedGoods,
   cleanSpecs,
   isMarketplaceCategory,
+  listingTrim,
   listingConditions,
   listingTypes,
   marketplaceCategories,
@@ -17,7 +18,9 @@ import {
 } from './marketplace';
 import { UPLOAD_SPECS } from './uploads';
 
-const sql = readFileSync(new URL('../../../supabase/migrations/20261203020000_marketplace_listings.sql', import.meta.url), 'utf8');
+const main = readFileSync(new URL('../../../supabase/migrations/20261203020000_marketplace_listings.sql', import.meta.url), 'utf8');
+const fixes = readFileSync(new URL('../../../supabase/migrations/20261203020100_marketplace_listings_fixes.sql', import.meta.url), 'utf8');
+const sql = main + '\n' + fixes;
 const quoted = (block: string) => [...block.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
 
 describe('marketplace matches the migration', () => {
@@ -31,16 +34,16 @@ describe('marketplace matches the migration', () => {
     expect(sql).toContain(`listing_seller_count(new.provider_id, new.guide_id) >= ${L.itemsPerSeller}`);
     expect(sql).toContain(`where lv.listing_id = new.listing_id) >= ${L.variantsPerItem}`);
     expect(sql).toContain(`jsonb_array_length(p_specs) > ${L.specsMax}`);
-    expect(sql).toContain(`char_length(e.item ->> 'key') > ${L.specKeyMax} or btrim(e.item ->> 'key') = ''`);
-    expect(sql).toContain(`char_length(e.item ->> 'value') > ${L.specValueMax} or btrim(e.item ->> 'value') = ''`);
+    expect(sql).toContain(`char_length(e.item ->> 'key') > ${L.specKeyMax} or private.listing_trim(e.item ->> 'key') = ''`);
+    expect(sql).toContain(`char_length(e.item ->> 'value') > ${L.specValueMax} or private.listing_trim(e.item ->> 'value') = ''`);
     expect(sql).toContain(`condition_note text check (char_length(condition_note) <= ${L.conditionNoteMax})`);
     expect(sql).toContain(`brand text check (char_length(brand) <= ${L.brandMax})`);
     expect(sql).toContain(`deposit_note text check (char_length(deposit_note) <= ${L.depositNoteMax})`);
     expect(sql).toContain(`delivery_note text check (char_length(delivery_note) <= ${L.deliveryNoteMax})`);
-    expect(sql).toContain(`char_length(title) <= ${L.titleMax} and char_length(btrim(title)) >= ${L.titleMin}`);
-    expect(sql).toContain(`char_length(description) <= ${L.descriptionMax}`);
-    expect(sql).toContain(`char_length(label) <= ${L.variantLabelMax} and btrim(label) <> ''`);
-    expect(sql).toContain(`char_length(e.value #>> '{}') > ${L.variantOptionMax} or btrim(e.value #>> '{}') = ''`);
+    expect(sql).toContain(`(char_length(new.title) > ${L.titleMax} or char_length(private.listing_trim(new.title)) < ${L.titleMin})`);
+    expect(sql).toContain(`char_length(new.description) > ${L.descriptionMax}`);
+    expect(sql).toContain(`char_length(label) <= ${L.variantLabelMax} and private.listing_trim(label) <> ''`);
+    expect(sql).toContain(`char_length(e.value #>> '{}') > ${L.variantOptionMax} or private.listing_trim(e.value #>> '{}') = ''`);
     expect(sql).toContain(`char_length(v_note) > ${L.reviewNoteMax}`);
     expect(L.photosPerItem).toBe(UPLOAD_SPECS.product.maxCount);
     expect(quoted(sql.match(/when e\.key not in \(([^)]*)\)/)![1])).toEqual([...variantOptionKeys]);
@@ -60,12 +63,33 @@ describe('marketplace matches the migration', () => {
     expect(sql).not.toMatch(/grant select on public\.listings to/);
     expect(sql.match(/grant select \(([^)]*)\)\s+on public\.listings/)![1]).not.toMatch(/review_note|reviewed_by/);
   });
-  it('the migration stays under 60 KB', () => {
-    expect(Buffer.byteLength(sql, 'utf8')).toBeLessThan(60 * 1024);
+  it('both migrations stay under 60 KB', () => {
+    expect(Buffer.byteLength(main, 'utf8')).toBeLessThan(60 * 1024);
+    expect(Buffer.byteLength(fixes, 'utf8')).toBeLessThan(60 * 1024);
+  });
+  it('only the review function approves or rejects, and the Shop is the fixed identity', () => {
+    expect(fixes).toContain("raise exception 'marketplace:review_only'");
+    expect(fixes).toContain('create trigger listings_guard_delete');
+    expect(fixes).toContain('create trigger listing_variants_deleted');
+    expect(main).toContain("or (p.business_type = 'merch' and coalesce(pf.role = 'admin', false))");
+    expect(main).not.toMatch(/not valid/i);
+  });
+  it('the SQL trims the same white space as listingTrim', () => {
+    const bs = String.fromCharCode(92);
+    const set = `[ ${bs}t${bs}n${bs}r${bs}v${bs}f${bs}u00a0]`;
+    expect(main).toContain(`regexp_replace(p, '^${set}+|${set}+$', '', 'g')`);
   });
 });
 
 describe('checks', () => {
+  it('trims like the SQL', () => {
+    const nbsp = String.fromCharCode(0xa0);
+    const em = String.fromCharCode(0x2003);
+    expect(listingTrim(`\t\n\r\v\f${nbsp} x y ${nbsp}`)).toBe('x y');
+    expect(listingTrim(`${em}x`)).toBe(`${em}x`);
+    expect(specsOk([{ key: `${nbsp}\t`, value: 'x' }])).toBe(false);
+    expect(variantOptionsOk({ size: '\n' })).toBe(false);
+  });
   it('categories', () => {
     expect(isMarketplaceCategory('curios')).toBe(true);
     expect(isMarketplaceCategory('curio_shop')).toBe(false);
