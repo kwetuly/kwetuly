@@ -32,7 +32,10 @@ const MB = 1024 * 1024;
 
 export type UploadFieldSpec = {
   field: UploadField;
-  /** Files kept at once. Documents: open (not removed) documents per person. */
+  /**
+   * Files kept at once. Documents: rows whose file is still kept (any state, removed_at empty), the
+   * same 30 as the cap in private.guard_person_document (guide-documents.test.ts checks they match).
+   */
   maxCount: number;
   /** Types a person may pick. HEIC is converted on the phone; browsers that cannot read it refuse it. */
   accept: readonly string[];
@@ -63,7 +66,7 @@ export const UPLOAD_SPECS: Record<UploadField, UploadFieldSpec> = {
   cover: { field: 'cover', maxCount: 1, accept: IMAGE_IN, maxWidth: 2000, maxHeight: 667, thumbSide: 800, maxBytes: 2 * MB, cropAspect: 3, cropFixed: true, bucket: 'media', shown: 'at_once', subjects: ['guide', 'provider'], needsConsent: true },
   gallery: { field: 'gallery', maxCount: 12, accept: IMAGE_IN, maxWidth: 1600, maxHeight: 1600, thumbSide: 400, maxBytes: 2 * MB, cropAspect: null, cropFixed: false, bucket: 'media', shown: 'at_once', subjects: ['guide', 'provider'], needsConsent: true },
   product: { field: 'product', maxCount: 10, accept: IMAGE_IN, maxWidth: 1600, maxHeight: 1600, thumbSide: 400, maxBytes: 2 * MB, cropAspect: 1, cropFixed: false, bucket: 'media-pending', shown: 'after_approval', subjects: ['listing'], needsConsent: true },
-  document: { field: 'document', maxCount: 20, accept: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], maxWidth: 2400, maxHeight: 2400, thumbSide: null, maxBytes: 15 * MB, cropAspect: null, cropFixed: false, bucket: 'verification', shown: 'never', subjects: [], needsConsent: false },
+  document: { field: 'document', maxCount: 30, accept: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], maxWidth: 2400, maxHeight: 2400, thumbSide: null, maxBytes: 15 * MB, cropAspect: null, cropFixed: false, bucket: 'verification', shown: 'never', subjects: [], needsConsent: false },
 };
 
 /** Largest thumbnail file, in bytes (same number as private.media_thumb_max_bytes()). */

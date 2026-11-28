@@ -8,8 +8,22 @@
 -- see them in the new step 3 and admins review them in /admin/documents like every new upload.
 --
 -- What it does, and what it does not do:
---   - Copies rows only. No file is moved, renamed or deleted, and guide_private is not changed (its
---     paths stay read-only; the verification sweep keeps protecting them, MA3).
+--   - Copies rows only. No file is moved, renamed or deleted, and guide_private is not changed by
+--     this script (its paths stay read-only for guides).
+--   - DELETION CLOCK (security review M2): a copied file is no longer only an old guide_private
+--     path, it is a person_documents row, so the normal retention rules apply to it from the copy:
+--       withdrawn by the guide -> the sweep deletes the file within the hour;
+--       not reviewed within 60 days -> 'expired', file deleted within the hour;
+--       rejected -> file deleted 30 days after the decision;
+--       accepted -> file deleted 90 days after the decision (the check itself stays).
+--     When a copied row is withdrawn, rejected or expired, or its file is removed, the trigger
+--     person_documents_clear_copied_path (20261203010000, section 8) clears the matching
+--     guide_private path, so no old admin screen points at a deleted file.
+--   - FOR LEGAL (security review L6): the guides gave these files with the old form, before the
+--     versioned privacy notice. The copied rows say so (notice_version 'legacy-guide-upload') and
+--     consented_at is the old upload time. Legal and the advocate should confirm that this consent
+--     covers keeping and reviewing them under the new retention rules, or whether guides must be
+--     asked again (for example by a notice in step 3) before this runs on live.
 --   - Only files that are really in the private `verification` bucket, in the guide's own folder, and
 --     only documents Kwetuly has NOT checked yet (guides.identity_checked_at, licence_checked_at,
 --     first_aid_checked_at empty). Those become 'waiting' rows.
@@ -23,12 +37,27 @@
 --   - notice_version 'legacy-guide-upload': these files were sent before the versioned privacy notice.
 --   - Safe to run twice: a file that already has a row is skipped.
 --
--- Preview first (read only): run the statement below with its insert part (from `insert into` to
--- `from guide_rows r;`) replaced by `select kind, count(*) from guide_rows group by kind;`.
+-- The copy is one function, private.copy_legacy_guide_documents(), called once at the end of this
+-- file. It stays (no client can call it) so supabase/checks/guide_documents_tests.sql can run it on
+-- made-up rows and check that a second run copies nothing.
+--
+-- Preview first (read only): run the select inside the function (the two CTEs) with the insert part
+-- replaced by `select kind, count(*) from guide_rows group by kind;`.
 --
 -- Undo (only while no admin has reviewed a copied row; it deletes the copied rows, never a file; the
 -- 'uploaded' lines in person_check_log stay as the audit record, their document_id becomes null):
 --   delete from public.person_documents where copied_from = 'guide_private' and review_state = 'waiting';
+--   drop function private.copy_legacy_guide_documents();
+
+create or replace function private.copy_legacy_guide_documents()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
 
 with legacy as (
   select g.owner_id as user_id, v.kind, regexp_replace(v.path, '^verification/', '') as path, v.checked_at
@@ -56,6 +85,14 @@ insert into public.person_documents
   (user_id, kind, path, notice_version, consented_at, uploaded_at, review_state, copied_from)
 select r.user_id, r.kind, r.path, 'legacy-guide-upload', coalesce(r.file_created_at, now()), now(), 'waiting', 'guide_private'
 from guide_rows r;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke execute on function private.copy_legacy_guide_documents() from public, anon, authenticated;
+
+select private.copy_legacy_guide_documents() as copied_now;
 
 -- Counts to read after the run (on a test project first):
 select count(*) as copied_waiting from public.person_documents where copied_from = 'guide_private';

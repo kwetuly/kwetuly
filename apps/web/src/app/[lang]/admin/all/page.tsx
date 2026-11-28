@@ -9,6 +9,7 @@ import { requireAdmin } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
 import { languageName, specialtyName } from '@/components/guide-card';
 import { jobRoleName } from '@/lib/labels';
+import { LEGACY_DOCS, copiedLegacyPaths, currentLegacyKindChecks } from '@/lib/legacy-documents';
 import { dateRange, maskPhone } from '@/lib/admin-format';
 import { SavedNote } from '@/components/saved-note';
 import { SubmitButton } from '@/components/submit-button';
@@ -71,6 +72,7 @@ async function PendingJobs({ t, locale }: { t: Dictionary; locale: Locale }) {
 export const metadata: Metadata = { title: 'Admin', robots: { index: false } };
 
 type PendingGuide = {
+  owner_id: string;
   id: string;
   slug: string;
   display_name: string;
@@ -99,16 +101,7 @@ type PendingGuide = {
   } | null;
 };
 
-const DOCUMENTS = [
-  { path: 'id_document_path', check: 'identity_checked_at', field: 'identity', label: 'ID document' },
-  { path: 'license_document_path', check: 'licence_checked_at', field: 'licence', label: 'Guide licence' },
-  { path: 'first_aid_document_path', check: 'first_aid_checked_at', field: 'first_aid', label: 'First-aid certificate' },
-] as const;
-
-// An uploaded document nobody has checked yet (e.g. an approved guide uploaded a new one).
-function hasUncheckedDocument(g: PendingGuide) {
-  return DOCUMENTS.some((doc) => g.guide_private?.[doc.path] && !g[doc.check]);
-}
+const DOCUMENTS = LEGACY_DOCS;
 
 // The old long admin page, kept as "All sections (old page)" until phase 2 moves each section.
 export default async function AdminPage({ searchParams }: PageProps<'/[lang]/admin/all'>) {
@@ -339,13 +332,24 @@ async function PendingList({ t, locale }: { t: Dictionary; locale: Locale }) {
   const { data } = await supabase
     .from('guides')
     .select(
-      'id, slug, display_name, headline, base_region, specialties, languages, expertise, female_guide, association, created_at, updated_at, verification_status, identity_checked_at, licence_checked_at, first_aid_checked_at, first_aid_valid_until, guide_private(phone, whatsapp_number, registration_number, kinapa_tanapa_id, id_document_path, license_document_path, first_aid_document_path)',
+      'id, owner_id, slug, display_name, headline, base_region, specialties, languages, expertise, female_guide, association, created_at, updated_at, verification_status, identity_checked_at, licence_checked_at, first_aid_checked_at, first_aid_valid_until, guide_private(phone, whatsapp_number, registration_number, kinapa_tanapa_id, id_document_path, license_document_path, first_aid_document_path)',
     )
     .in('verification_status', ['pending', 'approved'])
     .order('created_at', { ascending: true })
     .returns<PendingGuide[]>();
+  // Old paths copied into person_documents and kinds checked there are reviewed only in Documents
+  // (security review M3, badge sync): they are read-only here and do not count as unchecked.
+  const all = data ?? [];
+  const [copied, current] = await Promise.all([
+    copiedLegacyPaths(supabase, all.flatMap((g) => DOCUMENTS.map((doc) => g.guide_private?.[doc.path]))),
+    currentLegacyKindChecks(supabase, all.map((g) => g.owner_id)),
+  ]);
+  const readOnly = (g: PendingGuide, doc: (typeof DOCUMENTS)[number]) => {
+    const path = g.guide_private?.[doc.path];
+    return !!current.get(g.owner_id)?.[doc.kind] || (!!path && copied.has(path));
+  };
   // New applications, plus approved guides who uploaded a document that still needs a check.
-  const guides = (data ?? []).filter((g) => g.verification_status === 'pending' || hasUncheckedDocument(g));
+  const guides = all.filter((g) => g.verification_status === 'pending' || DOCUMENTS.some((doc) => !readOnly(g, doc) && g.guide_private?.[doc.path] && !g[doc.check]));
 
   // Short-lived links to the private documents, keyed "guideId:path".
   const docLinks = new Map<string, string>();
@@ -353,7 +357,7 @@ async function PendingList({ t, locale }: { t: Dictionary; locale: Locale }) {
     guides.flatMap((g) =>
       DOCUMENTS.map(async (doc) => {
         const path = g.guide_private?.[doc.path];
-        if (!path) return;
+        if (!path || readOnly(g, doc)) return;
         const { data: signed } = await supabase.storage.from('verification').createSignedUrl(path, 600);
         if (signed) docLinks.set(`${g.id}:${doc.path}`, signed.signedUrl);
       }),
@@ -392,7 +396,18 @@ async function PendingList({ t, locale }: { t: Dictionary; locale: Locale }) {
               <input type="hidden" name="guide_id" value={g.id} />
               <input type="hidden" name="updated_at" value={g.updated_at} />
               <input type="hidden" name="with_checks" value="1" />
+              <p className="text-xs text-muted">
+                New uploads: <Link href={`/${locale}/admin/documents`} className="font-semibold text-forest underline">Documents</Link>
+              </p>
               {DOCUMENTS.map((doc) => {
+                if (readOnly(g, doc)) {
+                  return (
+                    <p key={doc.field} className="text-muted">
+                      <input type="hidden" name={doc.field} value="keep" />
+                      {doc.label}: in Documents
+                    </p>
+                  );
+                }
                 const link = docLinks.get(`${g.id}:${doc.path}`);
                 return (
                   <label key={doc.field} className="flex items-center gap-2">

@@ -6,6 +6,7 @@ import { getLocale } from '@/i18n/dictionaries';
 import type { Locale } from '@/i18n/config';
 import { requireAdmin } from '@/lib/auth';
 import { createClient } from '@/lib/supabase/server';
+import { copiedLegacyPaths } from '@/lib/legacy-documents';
 import { paymentsEnabled } from '@/lib/payments';
 import { ACTIVE_PAYMENT_PROVIDER } from '@kwetuly/shared';
 import { adminDateTime, hoursSince, waitedFor } from '@/lib/admin-format';
@@ -118,13 +119,18 @@ async function HomeContent({ locale }: { locale: Locale }) {
   };
 
   const ready = (list: QueueItem[]) => list.filter((i) => i.readiness.state === 'ready').length;
+  // Old paths copied into person_documents are counted in Documents, not here (security review M3).
+  const copiedPaths = docGuides.error
+    ? new Set<string>()
+    : await copiedLegacyPaths(supabase, (docGuides.data ?? []).flatMap((g) => [g.guide_private?.id_document_path, g.guide_private?.license_document_path, g.guide_private?.first_aid_document_path]));
+  const oldPath = (path: string | null | undefined) => !!path && !copiedPaths.has(path);
   const docsToCheck = docGuides.error
     ? null
     : (docGuides.data ?? []).filter(
         (g) =>
-          (g.guide_private?.id_document_path && !g.identity_checked_at) ||
-          (g.guide_private?.license_document_path && !g.licence_checked_at) ||
-          (g.guide_private?.first_aid_document_path && !g.first_aid_checked_at),
+          (oldPath(g.guide_private?.id_document_path) && !g.identity_checked_at) ||
+          (oldPath(g.guide_private?.license_document_path) && !g.licence_checked_at) ||
+          (oldPath(g.guide_private?.first_aid_document_path) && !g.first_aid_checked_at),
       ).length;
   const badgeDates = (badges.data ?? []).map((b) => b.badge_requested_at);
   const reportDates = (reports.data ?? []).map((r) => r.created_at);

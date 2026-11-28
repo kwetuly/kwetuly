@@ -47,7 +47,7 @@ import { StepProgress } from '@/components/step-progress';
 import { BookingLinkEntry } from '@/components/booking-link';
 import { MediaField } from '@/components/media-field';
 import { DocumentField } from '@/components/document-field';
-import { loadMyGuideDocuments } from '@/lib/documents';
+import { loadMyCurrentCheckDocumentIds, loadMyGuideDocuments } from '@/lib/documents';
 import { ProfileLinksEntry } from '@/components/profile-links-entry';
 import { PhotosEntry } from '@/components/photos-entry';
 import { listMyPackages, setPackagesStatus } from '@/lib/packages';
@@ -57,7 +57,7 @@ import { getMyLinks, guideLinkPatch, guideLinkSaveError, profileLinksOn } from '
 import { GLYPHS, Glyph } from '@/components/glyph';
 import { PhoneField, devicePhoneCountry } from '@/components/phone-field';
 import { Avatar, Badge, Button, Card, ChipSelect, Field, FormMessage, FormScreen, Muted, ScreenState, SectionTitle, Toggle } from '@/components/ui';
-import { getGuideCalls, getMyGuide, restoreGuideCalls, saveGuideProfile, type GuideCalls } from '@/lib/api-more';
+import { getGuideCalls, getMyGuide, restoreGuideCalls, saveGuideProfile, submitGuideForChecking, type GuideCalls } from '@/lib/api-more';
 import { useProfile, useSession } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
 import { useNeedsSetup, welcomeHref } from '@/lib/onboarding';
@@ -141,7 +141,14 @@ export default function ProfileEditScreen() {
   const mine = useQuery({ queryKey: ['my-guide', userId], queryFn: () => getMyGuide(userId!), enabled: !!userId });
   const guideId = mine.data?.guide?.id;
   // Step 3: the guide's own documents (person_documents, S9). Each one is saved as soon as it is sent.
-  const myDocuments = useQuery({ queryKey: ['my-guide-documents', userId], queryFn: () => loadMyGuideDocuments(userId!), enabled: !!userId && !!guideId });
+  const myDocuments = useQuery({
+    queryKey: ['my-guide-documents', userId],
+    queryFn: async () => {
+      const [documents, current] = await Promise.all([loadMyGuideDocuments(userId!), loadMyCurrentCheckDocumentIds(userId!)]);
+      return { documents, current };
+    },
+    enabled: !!userId && !!guideId,
+  });
   // Step 4 "your trips": packages sent for checking or approved (same key as My packages, so it refreshes).
   const packages = useQuery({ queryKey: ['my-packages', guideId], queryFn: () => listMyPackages(guideId!), enabled: !!guideId });
   const tripCount = (packages.data ?? []).filter((p) => p.status === 'pending' || p.status === 'approved').length;
@@ -356,8 +363,8 @@ export default function ProfileEditScreen() {
 
   const status = guide?.verification_status;
   const details = mine.data?.details;
-  const documents = myDocuments.data ?? [];
-  const documentsDone = guideDocumentsDone(documents, details);
+  const documents = myDocuments.data?.documents ?? [];
+  const documentsDone = guideDocumentsDone(documents, details, myDocuments.data?.current);
   // Strength counts what is saved; documents picked but not yet saved count too, so the bar moves as the guide works.
   const strengthInput = {
     photo_url: photo?.uri ?? guide?.photo_url,
@@ -493,6 +500,13 @@ export default function ProfileEditScreen() {
     }
     // Step 4 with steps 1-4 done: "Send for checking" goes back to the overview with a thank-you.
     if (index === 3 && offerSend) {
+      // The server checks steps 1 to 4 again and records the time (submit_guide_for_checking).
+      try {
+        await submitGuideForChecking();
+      } catch {
+        setMessage({ tone: 'error', text: s.sendError });
+        return;
+      }
       setStep(null);
       setMessage({ tone: 'ok', text: s.sent });
       return;

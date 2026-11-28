@@ -17,7 +17,14 @@ export type PublicCheck = { kind: PersonDocumentKind; title: string | null; revi
 /** A green line: something Kwetuly checked. checkedOn and validUntil are YYYY-MM-DD. */
 export type CheckedLine = { key: string; kind: GuideDocumentKind; title: string | null; checkedOn: string; validUntil: string | null };
 
-const day = (value: string) => value.slice(0, 10);
+const DAR_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** The Dar es Salaam day (YYYY-MM-DD) of a time; a plain day stays as it is. */
+export function darDay(value: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value.slice(0, 10) : DAR_DAY.format(date);
+}
 
 /** Date for display: a plain day is read at noon UTC, so no time zone moves it to the day before. */
 export function checkDate(value: string): Date {
@@ -37,13 +44,13 @@ export function checkedLines(guide: GuideCheckFields, checks: readonly PublicChe
   };
   for (const old of guideChecks(guide, today)) {
     const kind: GuideDocumentKind = old.id === 'identity' ? 'identity' : old.id === 'licence' ? 'guide_licence' : 'first_aid';
-    add({ key: kind, kind, title: null, checkedOn: day(old.checkedAt), validUntil: old.validUntil });
+    add({ key: kind, kind, title: null, checkedOn: darDay(old.checkedAt), validUntil: old.validUntil });
   }
   for (const check of checks) {
     if (!isGuideDocumentKind(check.kind) || !check.reviewed_on) continue;
     const title = check.kind === 'other' ? (check.title?.trim() || null) : null;
     if (check.kind === 'other' && !title) continue;
-    add({ key: check.kind === 'other' ? `other:${title!.toLowerCase()}` : check.kind, kind: check.kind, title, checkedOn: day(check.reviewed_on), validUntil: null });
+    add({ key: check.kind === 'other' ? `other:${title!.toLowerCase()}` : check.kind, kind: check.kind, title, checkedOn: darDay(check.reviewed_on), validUntil: null });
   }
   return GUIDE_DOCUMENT_KINDS.flatMap((kind) =>
     [...lines.values()].filter((l) => l.kind === kind).sort((a, b) => (a.title ?? '').localeCompare(b.title ?? '')),
@@ -83,9 +90,16 @@ export type OwnGuideDocument = {
   stated_valid_until: string | null;
   uploaded_at: string;
   reviewed_at: string | null;
+  /** Set when the sweep deleted the file. */
+  removed_at: string | null;
 };
 
-export const OWN_GUIDE_DOCUMENT_COLUMNS = 'id, kind, title, path, review_state, review_reason, stated_valid_until, uploaded_at, reviewed_at';
+export const OWN_GUIDE_DOCUMENT_COLUMNS = 'id, kind, title, path, review_state, review_reason, stated_valid_until, uploaded_at, reviewed_at, removed_at';
+
+/** Rows whose file is still kept: what the database's cap of UPLOAD_SPECS.document.maxCount counts. */
+export function keptDocumentCount(documents: readonly Pick<OwnGuideDocument, 'removed_at'>[]): number {
+  return documents.filter((d) => !d.removed_at).length;
+}
 
 /** The old step 3 paths on guide_private (read-only since S9). */
 export type LegacyDocumentPaths = {
@@ -94,26 +108,39 @@ export type LegacyDocumentPaths = {
   first_aid_document_path?: string | null;
 };
 
-const live = (state: DocumentReviewState) => state === 'waiting' || state === 'accepted';
+type DoneDocument = Pick<OwnGuideDocument, 'id' | 'kind' | 'path' | 'review_state'>;
 const plain = (path: string) => path.replace(/^verification\//, '');
+
+/**
+ * Whether a row still counts: waiting, or accepted with a current check. `current` is the list of
+ * document ids with a current check (the owner reads their own checks); without it, accepted counts.
+ * The same rule as private.guide_document_sent() in 20261203010200_guide_submit_and_vip.sql.
+ */
+function counts(d: DoneDocument, current: readonly string[] | undefined): boolean {
+  if (d.review_state === 'waiting') return true;
+  return d.review_state === 'accepted' && (!current || current.includes(d.id));
+}
 
 /**
  * Whether an old path still counts: it does unless the copy script made a row for it that is no
  * longer waiting or accepted (for example the guide withdrew it).
  */
-function legacyCounts(path: string | null | undefined, documents: readonly Pick<OwnGuideDocument, 'path' | 'review_state'>[]): boolean {
+function legacyCounts(path: string | null | undefined, documents: readonly DoneDocument[], current: readonly string[] | undefined): boolean {
   if (!path) return false;
   const row = documents.find((d) => d.path === plain(path));
-  return row ? live(row.review_state) : true;
+  return row ? counts(row, current) : true;
 }
 
-/** Step 3 is finished with an ID and a guide licence sent (waiting or checked); first aid or WFR is optional. */
-export function guideDocumentsDone(documents: readonly Pick<OwnGuideDocument, 'kind' | 'path' | 'review_state'>[], legacy: LegacyDocumentPaths | null | undefined) {
-  const has = (kind: PersonDocumentKind) => documents.some((d) => d.kind === kind && live(d.review_state));
+/**
+ * Step 3 is finished with an ID and a guide licence sent: waiting, or checked with a check that has
+ * not ended. First aid or WFR is optional. `current`: document ids with a current check.
+ */
+export function guideDocumentsDone(documents: readonly DoneDocument[], legacy: LegacyDocumentPaths | null | undefined, current?: readonly string[]) {
+  const has = (kind: PersonDocumentKind) => documents.some((d) => d.kind === kind && counts(d, current));
   return {
-    identity: has('identity') || legacyCounts(legacy?.id_document_path, documents),
-    licence: has('guide_licence') || legacyCounts(legacy?.license_document_path, documents),
-    firstAid: has('first_aid') || has('wfr') || legacyCounts(legacy?.first_aid_document_path, documents),
+    identity: has('identity') || legacyCounts(legacy?.id_document_path, documents, current),
+    licence: has('guide_licence') || legacyCounts(legacy?.license_document_path, documents, current),
+    firstAid: has('first_aid') || has('wfr') || legacyCounts(legacy?.first_aid_document_path, documents, current),
   };
 }
 
@@ -132,13 +159,20 @@ export function legacyUploads(legacy: LegacyDocumentPaths | null | undefined, gu
 /** Kinds whose upload asks for the date printed on the document (the same list as datedDocumentKinds). */
 export const DATED_GUIDE_DOCUMENT_KINDS: readonly GuideDocumentKind[] = ['guide_licence', 'driving_licence', 'first_aid', 'wfr'];
 
-export type DocumentInputProblem = 'kind' | 'title' | 'date' | 'datePast';
+export type DocumentInputProblem = 'kind' | 'title' | 'titleWords' | 'date' | 'datePast';
+
+/**
+ * Words a course title may not use: it is shown publicly as "Certificate checked: [title]", so it must
+ * not read like an endorsement (badge honesty). The same pattern is in private.guard_person_document().
+ */
+export const TITLE_REFUSED = /recommend|verif|kwetuly|pendekez|thibitish/i;
 
 /** The same rules as the database, checked first on the device and again on the server. */
 export function checkDocumentInput(input: { kind: string; title?: string | null; validUntil?: string | null }, today: string): DocumentInputProblem | null {
   if (!isGuideDocumentKind(input.kind)) return 'kind';
   const title = (input.title ?? '').trim();
   if (input.kind === 'other' && (title.length < 2 || title.length > 80)) return 'title';
+  if (input.kind === 'other' && TITLE_REFUSED.test(title)) return 'titleWords';
   if ((DATED_GUIDE_DOCUMENT_KINDS as readonly string[]).includes(input.kind)) {
     const date = (input.validUntil ?? '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) return 'date';

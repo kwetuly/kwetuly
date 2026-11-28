@@ -9,6 +9,7 @@ import {
   checkDocumentInput,
   fillText,
   guideDocumentsText,
+  keptDocumentCount,
   verificationText,
   type GuideDocumentKind,
   type LegacyUpload,
@@ -19,6 +20,8 @@ import { Button, ChipSelect, ErrorText, Field, FormMessage, Muted, SectionTitle,
 import { addGuideDocument, type AddDocumentError } from '@/lib/documents';
 import { withdrawDocument } from '@/lib/verification';
 import { useI18n } from '@/lib/i18n';
+import { openExternal } from '@/lib/open-external';
+import { SITE_URL } from '@/lib/supabase';
 import { useType } from '@/lib/use-type';
 import { brand, colors, radius, space } from '@/theme';
 
@@ -28,7 +31,7 @@ import { brand, colors, radius, space } from '@/theme';
 
 let picks = 0;
 
-type Failed = { key: string; asset: ImagePicker.ImagePickerAsset; kind: GuideDocumentKind; title: string | null; validUntil: string | null; error: string };
+type Failed = { key: string; asset: ImagePicker.ImagePickerAsset; kind: GuideDocumentKind; title: string | null; validUntil: string | null; error: string; fixable: boolean };
 
 function formatDay(iso: string, locale: string) {
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00Z` : iso);
@@ -49,12 +52,14 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
   const [failed, setFailed] = useState<Failed[]>([]);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const dated = (DATED_GUIDE_DOCUMENT_KINDS as readonly string[]).includes(kind);
-  const open = documents.filter((d) => d.review_state === 'waiting' || d.review_state === 'accepted').length;
+  // The same count as the database cap: every row whose file is still kept.
+  const open = keptDocumentCount(documents);
 
   const errorText = (code: AddDocumentError): string =>
     ({
       kind: v.errors.generic,
       title: v.errors.title,
+      titleWords: g.titleWords,
       date: v.errors.date,
       datePast: v.errors.datePast,
       too_many: v.errors.tooMany,
@@ -64,7 +69,7 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
       decode: g.decode,
     })[code];
 
-  async function sendAll(list: Omit<Failed, 'error'>[]) {
+  async function sendAll(list: Omit<Failed, 'error' | 'fixable'>[]) {
     setSending({ done: 0, total: list.length });
     const stillFailed: Failed[] = [];
     let sent = 0;
@@ -76,7 +81,7 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
       } catch {
         result = 'upload';
       }
-      if (result) stillFailed.push({ ...item, error: errorText(result) });
+      if (result) stillFailed.push({ ...item, error: errorText(result), fixable: ['kind', 'title', 'titleWords', 'date', 'datePast'].includes(result) });
       else sent += 1;
       setSending({ done: index + 1, total: list.length });
     }
@@ -105,6 +110,15 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
         validUntil: dated ? validUntil.trim() : null,
       })),
     );
+  }
+
+  /** "Change the details": the refused photo's kind, title and date go back into the form. */
+  function fix(item: Failed) {
+    setKind(item.kind);
+    setTitle(item.title ?? '');
+    setValidUntil(item.validUntil ?? '');
+    setFailed((list) => list.filter((f) => f.key !== item.key));
+    setMessage(null);
   }
 
   function withdraw(doc: OwnGuideDocument) {
@@ -139,6 +153,9 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
 
       <View style={{ gap: space.sm, backgroundColor: colors.background, padding: space.md, borderRadius: radius.button }}>
         <Muted>{v.noticeBody}</Muted>
+        <View style={{ alignItems: 'flex-start' }}>
+          <Button title={g.privacyLink} variant="text" size="md" onPress={() => openExternal(`${SITE_URL}/${locale}/privacy`)} />
+        </View>
         <Toggle label={v.noticeAgree} value={consent} onChange={setConsent} />
       </View>
 
@@ -150,17 +167,16 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
         onChange={(next) => next[0] && setKind(next[0])}
       />
       <Muted>{v.kindHints[kind]}</Muted>
-      {kind === 'other' && <Field label={v.titleLabel} value={title} onChangeText={setTitle} placeholder={v.titleHint} maxLength={80} />}
+      {kind === 'other' && <Field label={v.titleLabel} value={title} onChangeText={setTitle} placeholder={v.titleHint} hint={g.titlePublic} maxLength={80} />}
       {dated && <Field label={v.validUntilLabel} value={validUntil} onChangeText={setValidUntil} hint={v.dateHint} placeholder="2027-06-30" keyboardType="numbers-and-punctuation" maxLength={10} autoCorrect={false} />}
 
-      <Button
-        title={sending ? fillText(g.sendingApp, { done: sending.done + (sending.done < sending.total ? 1 : 0), total: sending.total }) : g.chooseApp}
-        icon={GLYPHS.attach}
-        variant="outline"
-        size="md"
-        onPress={choose}
-        loading={!!sending}
-      />
+      <Button title={g.chooseApp} icon={GLYPHS.attach} variant="outline" size="md" onPress={choose} loading={!!sending} />
+      {/* The button shows a spinner while busy, so the count is written beside it (QA M1). */}
+      {sending ? (
+        <Text accessibilityLiveRegion="polite" style={{ ...type.callout, ...font.semibold }}>
+          {fillText(g.sendingApp, { done: Math.min(sending.done + 1, sending.total), total: sending.total })}
+        </Text>
+      ) : null}
       <Muted>{g.typesHintApp}</Muted>
 
       {failed.map((item) => (
@@ -168,7 +184,11 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
           <Text style={{ ...type.callout, ...font.bold }}>{label(item)}</Text>
           <ErrorText>{`${g.failed}. ${item.error}`}</ErrorText>
           <View style={{ flexDirection: 'row', gap: space.md }}>
-            <Button title={g.retry} variant="text" size="md" onPress={() => void sendAll([item])} disabled={!!sending} />
+            {item.fixable ? (
+              <Button title={g.fixDetails} variant="text" size="md" onPress={() => fix(item)} />
+            ) : (
+              <Button title={g.retry} variant="text" size="md" onPress={() => void sendAll([item])} disabled={!!sending} />
+            )}
             <Button title={g.cancel} variant="text" size="md" onPress={() => setFailed((list) => list.filter((f) => f.key !== item.key))} />
           </View>
         </View>
@@ -212,7 +232,7 @@ export function DocumentField({ userId, documents, legacy, today, queryKey }: { 
           </>
         )}
       </View>
-      <Muted>{`${g.privateNote} ${g.savedNote}`}</Muted>
+      <Muted>{g.savedNote}</Muted>
     </View>
   );
 }

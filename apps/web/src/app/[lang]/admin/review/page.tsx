@@ -11,7 +11,8 @@ import { languageName, specialtyName } from '@/components/guide-card';
 import { jobRoleName } from '@/lib/labels';
 import { SavedNote } from '@/components/saved-note';
 import { SubmitButton } from '@/components/submit-button';
-import { dateRange, waitedFor } from '@/lib/admin-format';
+import { adminDate, dateRange, waitedFor } from '@/lib/admin-format';
+import { LEGACY_DOCS } from '@/lib/legacy-documents';
 import {
   BATCH_MAX,
   KIND_NAME,
@@ -129,7 +130,8 @@ async function ReviewContent({ locale, searchParams }: { locale: Locale; searchP
     shown.flatMap((i) => {
       const paths =
         i.kind === 'guide'
-          ? [i.row.guide_private?.id_document_path, i.row.guide_private?.license_document_path, i.row.guide_private?.first_aid_document_path]
+          ? // Copied old files are reviewed only in Documents: no link here (security review M3).
+            [i.row.guide_private?.id_document_path, i.row.guide_private?.license_document_path, i.row.guide_private?.first_aid_document_path].filter((p) => !p || !i.row.docs?.copied.includes(p))
           : i.kind === 'business'
             ? [i.row.provider_private?.licence_document_path]
             : [];
@@ -505,11 +507,7 @@ function ReadinessBox({ item, missingId }: { item: QueueItem; missingId: string 
   );
 }
 
-const GUIDE_DOCS = [
-  { path: 'id_document_path', check: 'identity_checked_at', field: 'identity', label: 'ID document' },
-  { path: 'license_document_path', check: 'licence_checked_at', field: 'licence', label: 'Guide licence' },
-  { path: 'first_aid_document_path', check: 'first_aid_checked_at', field: 'first_aid', label: 'First-aid certificate' },
-] as const;
+const GUIDE_DOCS = LEGACY_DOCS;
 
 function Details({
   item,
@@ -556,8 +554,25 @@ function Details({
             <input type="hidden" name="updated_at" value={g.updated_at} />
             <input type="hidden" name="with_checks" value="1" />
             <p className="font-semibold">Documents (tick only what you looked at)</p>
+            <p className="text-sm">
+              New uploads are checked one by one in{' '}
+              <Link href={`/${locale}/admin/documents`} className="font-semibold text-forest underline">Documents</Link>.
+            </p>
             {GUIDE_DOCS.map((doc) => {
               const path = p?.[doc.path];
+              const checkedThere = g.docs?.current[doc.kind];
+              const copied = !!path && !!g.docs?.copied.includes(path);
+              // Read-only when Documents holds the check or the copied file (security review M3, badge sync).
+              if (checkedThere || copied) {
+                return (
+                  <p key={doc.field} className="flex min-h-11 items-center gap-3 text-sm">
+                    <input type="hidden" name={doc.field} value="keep" />
+                    <span>
+                      {doc.label}: {checkedThere ? `checked in Documents on ${adminDate(checkedThere)}` : 'sent again in Documents, review it there'}
+                    </span>
+                  </p>
+                );
+              }
               const link = path ? docLinks.get(path) : undefined;
               return (
                 <label key={doc.field} className="flex min-h-11 items-center gap-3">

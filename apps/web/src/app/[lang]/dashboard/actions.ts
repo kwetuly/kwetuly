@@ -245,7 +245,12 @@ async function saveGuideStep(formData: FormData) {
   // Switched on with no VIP hosting trip yet: the guide describes it as a new package, then comes back here.
   if (vip.kind === 'create') redirect(`/${locale}/dashboard/packages?new=1&kind=personal_host&next=calls`);
   // Step 4 "Send for checking": back to the overview, which thanks the guide (when steps 1-4 are done).
-  if (step === 'trips' && formData.get('send') === '1') redirect(`${back}?sent=1`);
+  if (step === 'trips' && formData.get('send') === '1') {
+    // The server checks steps 1 to 4 again and records the time (submit_guide_for_checking, S8).
+    const { error: sendError } = await supabase.rpc('submit_guide_for_checking');
+    if (sendError) fail('send');
+    redirect(`${back}?sent=1`);
+  }
   // On to the next step, or back to the overview after the last one.
   const next = step ? GUIDE_STEPS[GUIDE_STEPS.indexOf(step) + 1] : undefined;
   redirect(next ? `${back}?step=${next}` : `${back}?saved=1`);

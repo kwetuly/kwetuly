@@ -27,8 +27,22 @@
 --      admins see their own). A file removed after the retention period does NOT hide the check: the
 --      check is the record of what Kwetuly saw (see the open question in the S9 report).
 --   6. The old guide_private document paths become read-only for guides (design 4.3): a guide can no
---      longer write a new path there (clearing one stays possible); new uploads go to
+--      longer write a new path there (clearing one stays possible; trying to set one raises a clear
+--      error, so an old app version is told instead of losing the file silently); new uploads go to
 --      person_documents. Admin notes stay admin-only, as before.
+--   7. Badge sync (Walter, yes): guides.identity_checked_at, licence_checked_at, first_aid_checked_at
+--      and first_aid_valid_until follow the current person_document_checks of kinds identity,
+--      guide_licence and first_aid: set when a check starts (accept), cleared when the current check
+--      ends (admin_end_check) and no other current check of that kind remains. Cards, the approve
+--      rule and the "ID and licence checked" badge keep reading those fields, so they agree with the
+--      public lines. Known gap: an identity or licence check whose valid_until passes is not ended by
+--      anything today, so its field stays set (as with the old system); guide_public_checks hides it.
+--   8. A copied row (copied_from = 'guide_private') that is withdrawn, rejected or expired, or whose
+--      file is removed, clears the matching old guide_private path, so no old screen points at a file
+--      the sweep deletes (security review M2).
+--
+-- Retention: driving_classes stay on the person_documents row after its file is removed (like the
+-- other review fields); they are deleted with the row when the account is deleted. For legal (H3).
 --
 -- Not here: copying the old guide_private files into person_documents (separate file, Walter approves
 -- it before it runs on live); public screens (components/guide-checks.tsx on web and app).
@@ -43,6 +57,11 @@
 --   alter table public.person_documents drop constraint person_documents_path_shape, add constraint
 --     person_documents_path_shape check (path ~ ('^' || user_id::text || '/' || id::text || '\.(jpg|jpeg|png|webp|pdf)$'));
 --     (fails while copied rows exist: undo the copy script first)
+--   drop trigger person_checks_sync_guide_insert on public.person_document_checks;
+--   drop trigger person_checks_sync_guide_end on public.person_document_checks;
+--   drop function private.sync_guide_check_fields();
+--   drop trigger person_documents_clear_copied_path on public.person_documents;
+--   drop function private.clear_copied_guide_path();
 --   alter table public.person_documents drop column driving_classes, drop column copied_from;
 
 -- ---------------------------------------------------------------------------
@@ -103,6 +122,11 @@ begin
       end if;
       if new.copied_from is not null then
         raise exception 'Documents can only be uploaded' using errcode = '42501';
+      end if;
+      -- S9 (security review L2): a course title is shown publicly as "Certificate checked: [title]",
+      -- so it may not read like an endorsement. Same pattern as TITLE_REFUSED in guide-documents.ts.
+      if new.title ~* 'recommend|verif|kwetuly|pendekez|thibitish' then
+        raise exception 'Please give only the name of the course' using errcode = '23514';
       end if;
       new.review_state := 'waiting';
       new.review_reason := null;
@@ -265,17 +289,101 @@ as $$
 begin
   if not private.is_trusted() then
     new.admin_notes := case when tg_op = 'INSERT' then null else old.admin_notes end;
-    -- S9: new documents go to person_documents. An old path can be cleared, never set or changed.
+    -- S9: new documents go to person_documents. An old path can be cleared, never set or changed
+    -- (security review L3: a clear error, so an old app version does not lose a file silently).
     if tg_op = 'INSERT' then
-      new.id_document_path := null;
-      new.license_document_path := null;
-      new.first_aid_document_path := null;
-    else
-      new.id_document_path := case when new.id_document_path is null then null else old.id_document_path end;
-      new.license_document_path := case when new.license_document_path is null then null else old.license_document_path end;
-      new.first_aid_document_path := case when new.first_aid_document_path is null then null else old.first_aid_document_path end;
+      if new.id_document_path is not null or new.license_document_path is not null
+         or new.first_aid_document_path is not null then
+        raise exception 'Documents now go to person_documents. Please update the app.' using errcode = '42501';
+      end if;
+    elsif (new.id_document_path is not null and new.id_document_path is distinct from old.id_document_path)
+       or (new.license_document_path is not null and new.license_document_path is distinct from old.license_document_path)
+       or (new.first_aid_document_path is not null and new.first_aid_document_path is distinct from old.first_aid_document_path) then
+      raise exception 'Documents now go to person_documents. Please update the app.' using errcode = '42501';
     end if;
   end if;
   return new;
 end;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- 7. Badge sync: guides.*_checked_at follow the current checks (Walter, yes)
+-- ---------------------------------------------------------------------------
+-- Security definer (role postgres), so the guides guard lets it write the check fields. It writes
+-- only the guide row of the check's person (owner_id = user_id) and only these four fields.
+create or replace function private.sync_guide_check_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_at timestamptz;
+  v_until date;
+begin
+  if new.provider_id is not null or new.kind not in ('identity', 'guide_licence', 'first_aid') then
+    return null;
+  end if;
+  select c.checked_at, c.valid_until into v_at, v_until
+  from public.person_document_checks c
+  where c.user_id = new.user_id and c.kind = new.kind and c.provider_id is null and c.ended_at is null
+  order by c.checked_at desc
+  limit 1;
+  -- No current check left: v_at and v_until stay null, so the field is cleared.
+  if new.kind = 'identity' then
+    update public.guides set identity_checked_at = v_at where owner_id = new.user_id;
+  elsif new.kind = 'guide_licence' then
+    update public.guides set licence_checked_at = v_at where owner_id = new.user_id;
+  else
+    update public.guides set first_aid_checked_at = v_at, first_aid_valid_until = v_until where owner_id = new.user_id;
+  end if;
+  return null;
+end;
+$$;
+
+revoke execute on function private.sync_guide_check_fields() from public, anon, authenticated;
+
+create trigger person_checks_sync_guide_insert
+  after insert on public.person_document_checks
+  for each row execute function private.sync_guide_check_fields();
+
+create trigger person_checks_sync_guide_end
+  after update of ended_at on public.person_document_checks
+  for each row
+  when (old.ended_at is null and new.ended_at is not null)
+  execute function private.sync_guide_check_fields();
+
+-- ---------------------------------------------------------------------------
+-- 8. A copied row that ends clears its old guide_private path (security review M2)
+-- ---------------------------------------------------------------------------
+create or replace function private.clear_copied_guide_path()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_paths text[] := array[new.path, 'verification/' || new.path];
+begin
+  update public.guide_private gp
+  set id_document_path = case when gp.id_document_path = any (v_paths) then null else gp.id_document_path end,
+      license_document_path = case when gp.license_document_path = any (v_paths) then null else gp.license_document_path end,
+      first_aid_document_path = case when gp.first_aid_document_path = any (v_paths) then null else gp.first_aid_document_path end
+  from public.guides g
+  where g.id = gp.guide_id
+    and g.owner_id = new.user_id
+    and (gp.id_document_path = any (v_paths) or gp.license_document_path = any (v_paths)
+         or gp.first_aid_document_path = any (v_paths));
+  return null;
+end;
+$$;
+
+revoke execute on function private.clear_copied_guide_path() from public, anon, authenticated;
+
+create trigger person_documents_clear_copied_path
+  after update of review_state, removed_at on public.person_documents
+  for each row
+  when (new.copied_from = 'guide_private'
+        and ((new.review_state in ('withdrawn', 'rejected', 'expired') and old.review_state = 'waiting')
+             or (new.removed_at is not null and old.removed_at is null)))
+  execute function private.clear_copied_guide_path();

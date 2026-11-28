@@ -9,7 +9,7 @@ import { createClient } from '@/lib/supabase/server';
 import { adminDate, adminDateTime, darToday, waitedFor } from '@/lib/admin-format';
 import { SubmitButton } from '@/components/submit-button';
 import { AdminMenu } from '../admin-menu';
-import { endCheck, reviewDocument } from './actions';
+import { endCheck, reviewDocument, setDrivingClasses } from './actions';
 
 export const metadata: Metadata = { title: 'Documents', robots: { index: false } };
 
@@ -26,6 +26,7 @@ type WaitingDoc = {
 };
 type CurrentCheck = {
   id: string;
+  document_id: string | null;
   user_id: string;
   kind: PersonDocumentKind;
   title: string | null;
@@ -54,6 +55,7 @@ const OK_TEXT: Record<string, string> = {
   accepted: 'Accepted. The check is recorded.',
   rejected: 'Rejected. The person sees the reason.',
   ended: 'The check was ended.',
+  classes: 'The driving classes were saved.',
 };
 const ERROR_TEXT: Record<string, string> = {
   not_found: 'This document or check was not found. It may have been withdrawn.',
@@ -62,8 +64,8 @@ const ERROR_TEXT: Record<string, string> = {
   date_needed: 'Please enter the valid-until date printed on the document.',
   reason_needed: 'Please choose a reason.',
   end_reason: 'Please give a reason (5 to 300 characters).',
-  classes: 'Driving classes: up to 12, each one capital letter with at most one digit (for example B, C1, D), separated by commas.',
-  classes_not_saved: 'The licence was accepted, but the driving classes were not saved. Please tell the tech team.',
+  classes: 'Driving classes: up to 12 classes such as B, C1 or D. Nothing else was saved.',
+  classes_not_saved: 'The driving classes were not saved. Please enter them again under Current checks.',
   decided: 'This document has already been decided.',
   own_document: 'Another admin must review your own documents.',
   expired: 'This document has already expired, so it cannot be accepted.',
@@ -110,7 +112,7 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
     supabase.from('person_documents').select('id', { count: 'exact', head: true }).eq('review_state', 'waiting'),
     supabase
       .from('person_document_checks')
-      .select('id, user_id, kind, title, method, checked_at, valid_until, profiles(full_name), providers(business_name)')
+      .select('id, user_id, document_id, kind, title, method, checked_at, valid_until, profiles(full_name), providers(business_name)')
       .is('ended_at', null)
       .order('checked_at', { ascending: false })
       .limit(50)
@@ -125,6 +127,12 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
     );
   }
   const docs = waiting.data ?? [];
+  // Driving classes saved on the licences behind the current checks (shown with a form to correct them).
+  const licenceIds = (checks.data ?? []).filter((c) => c.kind === 'driving_licence' && c.document_id).map((c) => c.document_id!);
+  const { data: classRows } = licenceIds.length
+    ? await supabase.from('person_documents').select('id, driving_classes').in('id', licenceIds).returns<{ id: string; driving_classes: string[] | null }[]>()
+    : { data: [] as { id: string; driving_classes: string[] | null }[] };
+  const classesOf = new Map((classRows ?? []).map((r) => [r.id, r.driving_classes]));
   // Masked numbers (last 3 characters, duplicate flag) for the people on this page. Full numbers are
   // read only through the identifiers Edge Function, which is not switched on yet.
   const people = [...new Set(docs.map((d) => d.user_id))];
@@ -207,11 +215,12 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
                       </div>
                     )}
                     {d.kind === 'identity' && <p className="text-sm text-muted">Method: NIDA card image seen.</p>}
+                    {d.kind === 'other' && <p className="text-sm font-semibold">This title is shown publicly, as &quot;Certificate checked: {d.title}&quot;. Reject it if the title does not match the certificate.</p>}
                     {d.kind === 'driving_licence' && (
                       <div>
                         <label htmlFor={`classes-${d.id}`} className="label">Driving classes, as printed (optional)</label>
-                        <input id={`classes-${d.id}`} name="driving_classes" maxLength={60} placeholder="For example B, C1, D" pattern="[A-Za-z][0-9]?([\s,;]+[A-Za-z][0-9]?)*" className="field" aria-describedby={`classes-hint-${d.id}`} />
-                        <p id={`classes-hint-${d.id}`} className="mt-1 text-sm text-muted">Only Kwetuly sees these. They are never shown publicly.</p>
+                        <input id={`classes-${d.id}`} name="driving_classes" maxLength={60} placeholder="For example B, C1, D" className="field" aria-describedby={`classes-hint-${d.id}`} />
+                        <p id={`classes-hint-${d.id}`} className="mt-1 text-sm text-muted">Type them as you like ("class B and C1" works). Only Kwetuly sees them; they are never shown publicly.</p>
                       </div>
                     )}
                     <div>
@@ -259,6 +268,17 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
                 Checked {adminDate(c.checked_at)}{c.valid_until ? `, valid until ${adminDate(`${c.valid_until}T12:00:00Z`)}` : ''}{c.method === 'nida_card' ? ', NIDA card seen' : ''}
               </p>
             </div>
+            {c.kind === 'driving_licence' && c.document_id && (
+              <form action={setDrivingClasses} className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <input type="hidden" name="locale" value={locale} />
+                <input type="hidden" name="document_id" value={c.document_id} />
+                <div className="min-w-0 flex-1">
+                  <label htmlFor={`cls-${c.id}`} className="label">Driving classes (saved: {classesOf.get(c.document_id)?.join(', ') || 'none'})</label>
+                  <input id={`cls-${c.id}`} name="driving_classes" maxLength={60} defaultValue={classesOf.get(c.document_id)?.join(', ') ?? ''} placeholder="For example B, C1, D" className="field" />
+                </div>
+                <SubmitButton className="btn-outline">Save classes</SubmitButton>
+              </form>
+            )}
             <form action={endCheck} className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <input type="hidden" name="locale" value={locale} />
               <input type="hidden" name="check_id" value={c.id} />

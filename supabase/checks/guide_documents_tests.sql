@@ -1,5 +1,6 @@
--- Tests for migration 20261203010000_guide_documents_public.sql (slice S9, guide documents).
--- Run ONLY on a local or test project, after the migration, in the SQL editor or psql as postgres.
+-- Tests for migrations 20261203010000_guide_documents_public.sql and 20261203010100_guide_documents_copy.sql
+-- (slice S9, guide documents). Run ONLY on a local or test project, after both migrations, in the SQL
+-- editor or psql as postgres.
 -- Everything runs in one transaction that ends with ROLLBACK: the made-up users, files and rows
 -- below never stay. Any failure stops the script with "FAIL: ...". The last line prints "all passed".
 -- No real document, name or number is used; every id here is invented. Counts only look at the
@@ -10,6 +11,9 @@
 begin;
 
 -- Helpers -------------------------------------------------------------------
+-- expect_error passes on ANY error (a refused grant, a guard, a check constraint or even a typo in the
+-- statement). Each call below is written to fail only for the reason in its label; when changing one,
+-- run the statement once on its own to see the real message.
 create function pg_temp.expect_error(p_sql text, p_label text) returns void language plpgsql as $$
 declare v_ran boolean := false;
 begin
@@ -39,16 +43,30 @@ insert into auth.users (id, email, aud, role, raw_user_meta_data)
 values ('59a00000-0000-4000-8000-00000000000a', 's9-guide@example.test', 'authenticated', 'authenticated', '{}'),
        ('59b00000-0000-4000-8000-00000000000b', 's9-other@example.test', 'authenticated', 'authenticated', '{}'),
        ('59c00000-0000-4000-8000-00000000000c', 's9-admin@example.test', 'authenticated', 'authenticated', '{}'),
-       ('59d00000-0000-4000-8000-00000000000d', 's9-pending@example.test', 'authenticated', 'authenticated', '{}');
+       ('59d00000-0000-4000-8000-00000000000d', 's9-pending@example.test', 'authenticated', 'authenticated', '{}'),
+       -- a sample guide (e), a rejected guide (f), and two guides with old sign-up files (g, h)
+       ('59f0000e-0000-4000-8000-00000000000e', 's9-sample@example.test', 'authenticated', 'authenticated', '{}'),
+       ('59f0000f-0000-4000-8000-00000000000f', 's9-rejected@example.test', 'authenticated', 'authenticated', '{}'),
+       ('59f00001-0000-4000-8000-000000000001', 's9-legacy-g@example.test', 'authenticated', 'authenticated', '{}'),
+       ('59f00002-0000-4000-8000-000000000002', 's9-legacy-h@example.test', 'authenticated', 'authenticated', '{}');
 update public.profiles set onboarded_at = now()
 where id in ('59a00000-0000-4000-8000-00000000000a', '59b00000-0000-4000-8000-00000000000b',
-             '59c00000-0000-4000-8000-00000000000c', '59d00000-0000-4000-8000-00000000000d');
+             '59c00000-0000-4000-8000-00000000000c', '59d00000-0000-4000-8000-00000000000d',
+             '59f0000e-0000-4000-8000-00000000000e', '59f0000f-0000-4000-8000-00000000000f',
+             '59f00001-0000-4000-8000-000000000001', '59f00002-0000-4000-8000-000000000002');
 update public.profiles set role = 'admin' where id = '59c00000-0000-4000-8000-00000000000c';
 
 -- Only columns that exist today (owner_id, slug, display_name, base_region, verification_status).
 insert into public.guides (id, owner_id, slug, display_name, base_region, verification_status)
 values ('59a10000-0000-4000-8000-00000000000a', '59a00000-0000-4000-8000-00000000000a', 's9-check-guide-a', 'S9 test guide A', 'Arusha', 'approved'),
-       ('59d10000-0000-4000-8000-00000000000d', '59d00000-0000-4000-8000-00000000000d', 's9-check-guide-d', 'S9 test guide D', 'Kilimanjaro', 'pending');
+       ('59d10000-0000-4000-8000-00000000000d', '59d00000-0000-4000-8000-00000000000d', 's9-check-guide-d', 'S9 test guide D', 'Kilimanjaro', 'pending'),
+       ('59f1000e-0000-4000-8000-00000000000e', '59f0000e-0000-4000-8000-00000000000e', 's9-check-guide-e', 'S9 test guide E', 'Arusha', 'approved'),
+       ('59f1000f-0000-4000-8000-00000000000f', '59f0000f-0000-4000-8000-00000000000f', 's9-check-guide-f', 'S9 test guide F', 'Arusha', 'rejected'),
+       ('59f10001-0000-4000-8000-000000000001', '59f00001-0000-4000-8000-000000000001', 's9-check-guide-g', 'S9 test guide G', 'Arusha', 'pending'),
+       ('59f10002-0000-4000-8000-000000000002', '59f00002-0000-4000-8000-000000000002', 's9-check-guide-h', 'S9 test guide H', 'Arusha', 'pending');
+update public.guides set is_sample = true where id = '59f1000e-0000-4000-8000-00000000000e';
+-- The old system's identity check on guide A (the old ticks), before any new check exists.
+update public.guides set identity_checked_at = now() - interval '200 days' where id = '59a10000-0000-4000-8000-00000000000a';
 
 -- Files the guides "uploaded" to the private verification bucket (the database only checks they exist).
 insert into storage.objects (bucket_id, name, owner_id)
@@ -103,19 +121,50 @@ select pg_temp.expect_error($q$insert into public.person_documents (user_id, kin
   values ('59a00000-0000-4000-8000-00000000000a', 'identity',
   '59a00000-0000-4000-8000-00000000000a/guide-id-1791234567890.jpg', 'privacy-2026-11-b')$q$,
   'owner uses an old sign-up file name');
+select pg_temp.expect_error($q$insert into public.person_documents (id, user_id, kind, title, path, notice_version)
+  values ('59e00000-0000-4000-8000-000000000008', '59a00000-0000-4000-8000-00000000000a', 'other', 'Recommended by Kwetuly',
+  '59a00000-0000-4000-8000-00000000000a/59e00000-0000-4000-8000-000000000008.pdf', 'privacy-2026-11-b')$q$,
+  'a course title that reads like an endorsement');
 
 -- Nothing is checked yet, so nothing is public.
 select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59a10000-0000-4000-8000-00000000000a')),
                      'no public checks before review');
 
--- The old guide_private paths are read-only for the guide: a new path is not kept.
+-- The old guide_private paths are read-only for the guide: setting one raises a clear error.
 insert into public.guide_private (guide_id, phone)
 values ('59a10000-0000-4000-8000-00000000000a', null)
 on conflict (guide_id) do nothing;
-update public.guide_private set id_document_path = '59a00000-0000-4000-8000-00000000000a/guide-id-1791234567890.jpg'
-where guide_id = '59a10000-0000-4000-8000-00000000000a';
+select pg_temp.expect_error($q$update public.guide_private set id_document_path = '59a00000-0000-4000-8000-00000000000a/guide-id-1791234567890.jpg'
+  where guide_id = '59a10000-0000-4000-8000-00000000000a'$q$, 'guide writes an old document path');
 select pg_temp.check((select id_document_path is null from public.guide_private where guide_id = '59a10000-0000-4000-8000-00000000000a'),
                      'guide cannot write an old document path');
+reset role;
+
+-- An old path that is already there (set by Kwetuly): the guide cannot change it, only clear it.
+update public.guide_private set license_document_path = '59a00000-0000-4000-8000-00000000000a/guide-licence-1791234567890.jpg'
+where guide_id = '59a10000-0000-4000-8000-00000000000a';
+select set_config('request.jwt.claims', '{"sub":"59a00000-0000-4000-8000-00000000000a","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$update public.guide_private set license_document_path = '59a00000-0000-4000-8000-00000000000a/guide-licence-1791234567891.jpg'
+  where guide_id = '59a10000-0000-4000-8000-00000000000a'$q$, 'guide changes an existing old path');
+update public.guide_private set license_document_path = null where guide_id = '59a10000-0000-4000-8000-00000000000a';
+select pg_temp.check((select license_document_path is null from public.guide_private where guide_id = '59a10000-0000-4000-8000-00000000000a'),
+                     'guide can clear an old path');
+-- Other columns still save (the step-3 phone and numbers).
+update public.guide_private set registration_number = 'TEST-REG' where guide_id = '59a10000-0000-4000-8000-00000000000a';
+select pg_temp.check((select registration_number = 'TEST-REG' from public.guide_private where guide_id = '59a10000-0000-4000-8000-00000000000a'),
+                     'guide still saves the other step-3 fields');
+reset role;
+
+-- The insert branch: a new guide_private row with a path is refused, without one it works.
+select set_config('request.jwt.claims', '{"sub":"59d00000-0000-4000-8000-00000000000d","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$insert into public.guide_private (guide_id, id_document_path)
+  values ('59d10000-0000-4000-8000-00000000000d', '59d00000-0000-4000-8000-00000000000d/guide-id-1791234567890.jpg')$q$,
+  'guide inserts guide_private with an old path');
+insert into public.guide_private (guide_id, phone) values ('59d10000-0000-4000-8000-00000000000d', null);
+select pg_temp.check((select count(*) = 1 from public.guide_private where guide_id = '59d10000-0000-4000-8000-00000000000d' and id_document_path is null),
+                     'guide inserts guide_private without a path');
 reset role;
 
 -- The pending guide uploads an ID too.
@@ -151,6 +200,53 @@ select pg_temp.expect_error($q$select public.admin_set_driving_classes('59e00000
 select pg_temp.check((select count(*) = 1 from public.person_check_log
                       where document_id = '59e00000-0000-4000-8000-000000000005' and action = 'driving_classes_set'),
                      'driving classes logged');
+-- An empty list clears the classes and logs "cleared"; then they are set again for the tests below.
+select pg_temp.check((select public.admin_set_driving_classes('59e00000-0000-4000-8000-000000000005', '{}') is null),
+                     'empty list clears driving classes');
+reset role;
+select pg_temp.check((select driving_classes is null from public.person_documents where id = '59e00000-0000-4000-8000-000000000005'),
+                     'driving classes cleared');
+select pg_temp.check((select count(*) = 1 from public.person_check_log
+                      where document_id = '59e00000-0000-4000-8000-000000000005' and action = 'driving_classes_set' and reason = 'cleared'),
+                     'clearing is logged as cleared');
+-- Driving licences in other states, and one of the admin's own (made as postgres, no file needed).
+insert into public.person_documents (id, user_id, kind, path, notice_version, review_state, review_reason, reviewed_at) values
+  ('59e00000-0000-4000-8000-000000000011', '59a00000-0000-4000-8000-00000000000a', 'driving_licence',
+   '59a00000-0000-4000-8000-00000000000a/59e00000-0000-4000-8000-000000000011.webp', 'privacy-2026-11-b', 'rejected', 'unreadable', now()),
+  ('59e00000-0000-4000-8000-000000000012', '59a00000-0000-4000-8000-00000000000a', 'driving_licence',
+   '59a00000-0000-4000-8000-00000000000a/59e00000-0000-4000-8000-000000000012.webp', 'privacy-2026-11-b', 'withdrawn', null, null),
+  ('59e00000-0000-4000-8000-000000000013', '59a00000-0000-4000-8000-00000000000a', 'driving_licence',
+   '59a00000-0000-4000-8000-00000000000a/59e00000-0000-4000-8000-000000000013.webp', 'privacy-2026-11-b', 'expired', null, null),
+  ('59e00000-0000-4000-8000-000000000014', '59c00000-0000-4000-8000-00000000000c', 'driving_licence',
+   '59c00000-0000-4000-8000-00000000000c/59e00000-0000-4000-8000-000000000014.webp', 'privacy-2026-11-b', 'waiting', null, null);
+select set_config('request.jwt.claims', '{"sub":"59c00000-0000-4000-8000-00000000000c","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select pg_temp.expect_error($q$select public.admin_set_driving_classes('59e00000-0000-4000-8000-000000000014', '{B}')$q$,
+  'admin sets driving classes on their own licence');
+select pg_temp.expect_error($q$select public.admin_set_driving_classes('59e00000-0000-4000-8000-000000000011', '{B}')$q$,
+  'driving classes on a rejected licence');
+select pg_temp.expect_error($q$select public.admin_set_driving_classes('59e00000-0000-4000-8000-000000000012', '{B}')$q$,
+  'driving classes on a withdrawn licence');
+select pg_temp.expect_error($q$select public.admin_set_driving_classes('59e00000-0000-4000-8000-000000000013', '{B}')$q$,
+  'driving classes on an expired licence');
+select public.admin_set_driving_classes('59e00000-0000-4000-8000-000000000005', '{B,C1}');
+
+-- Badge sync: accepting ID, licence and first aid filled the guide's fields from the new checks
+-- (the old identity date was replaced by the new one).
+reset role;
+select pg_temp.check((select g.identity_checked_at = c.checked_at
+                      from public.guides g join public.person_document_checks c on c.user_id = g.owner_id
+                      where g.id = '59a10000-0000-4000-8000-00000000000a' and c.kind = 'identity' and c.ended_at is null),
+                     'accepting an ID sets identity_checked_at');
+select pg_temp.check((select licence_checked_at is not null from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
+                     'accepting a guide licence sets licence_checked_at');
+select pg_temp.check((select first_aid_checked_at is not null and first_aid_valid_until = current_date + 20
+                      from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
+                     'accepting first aid sets first_aid_checked_at and its date');
+select pg_temp.check((select identity_checked_at is not null from public.guides where id = '59d10000-0000-4000-8000-00000000000d'),
+                     'the pending guide''s ID is synced too (so the admin can approve)');
+select set_config('request.jwt.claims', '{"sub":"59c00000-0000-4000-8000-00000000000c","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
 
 -- The WFR check is removed by an admin (for example the certificate was withdrawn).
 select public.admin_end_check(
@@ -163,6 +259,24 @@ alter table public.person_document_checks disable trigger person_checks_guard;
 update public.person_document_checks set valid_until = current_date - 1
 where document_id = '59e00000-0000-4000-8000-000000000003';
 alter table public.person_document_checks enable trigger person_checks_guard;
+
+-- Accepted checks for the sample guide (e) and the rejected guide (f), and a passport and a business
+-- paper for guide A: none of them may ever show publicly.
+insert into public.providers (id, owner_id, business_name, base_region)
+values ('59f2000a-0000-4000-8000-00000000000a', '59a00000-0000-4000-8000-00000000000a', 'S9 test lodge', 'Arusha');
+-- (A passport has no document image (person_documents_no_passport_image): its check has no document.)
+insert into public.person_documents (id, user_id, provider_id, kind, path, notice_version, review_state, reviewed_at) values
+  ('59e00000-0000-4000-8000-000000000021', '59f0000e-0000-4000-8000-00000000000e', null, 'identity',
+   '59f0000e-0000-4000-8000-00000000000e/59e00000-0000-4000-8000-000000000021.webp', 'privacy-2026-11-b', 'accepted', now()),
+  ('59e00000-0000-4000-8000-000000000022', '59f0000f-0000-4000-8000-00000000000f', null, 'identity',
+   '59f0000f-0000-4000-8000-00000000000f/59e00000-0000-4000-8000-000000000022.webp', 'privacy-2026-11-b', 'accepted', now()),
+  ('59e00000-0000-4000-8000-000000000024', '59a00000-0000-4000-8000-00000000000a', '59f2000a-0000-4000-8000-00000000000a', 'business_licence',
+   '59a00000-0000-4000-8000-00000000000a/59e00000-0000-4000-8000-000000000024.pdf', 'privacy-2026-11-b', 'accepted', now());
+insert into public.person_document_checks (user_id, provider_id, kind, document_id, method, valid_until) values
+  ('59f0000e-0000-4000-8000-00000000000e', null, 'identity', '59e00000-0000-4000-8000-000000000021', 'nida_card', null),
+  ('59f0000f-0000-4000-8000-00000000000f', null, 'identity', '59e00000-0000-4000-8000-000000000022', 'nida_card', null),
+  ('59a00000-0000-4000-8000-00000000000a', null, 'passport', null, 'passport_page', current_date + 300),
+  ('59a00000-0000-4000-8000-00000000000a', '59f2000a-0000-4000-8000-00000000000a', 'business_licence', '59e00000-0000-4000-8000-000000000024', null, current_date + 300);
 
 -- 3. What the public sees -------------------------------------------------------
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
@@ -188,6 +302,13 @@ select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59d10
                      'a guide not approved yet shows nothing');
 select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59ffffff-0000-4000-8000-000000000000')),
                      'unknown guide shows nothing');
+select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59f1000e-0000-4000-8000-00000000000e')),
+                     'a sample guide shows nothing');
+select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59f1000f-0000-4000-8000-00000000000f')),
+                     'a rejected guide shows nothing');
+select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59a10000-0000-4000-8000-00000000000a')
+                      where kind in ('passport', 'business_licence')),
+                     'passport and business checks are never public');
 select pg_temp.expect_error($q$select * from public.person_documents limit 1$q$, 'anon reads person_documents');
 select pg_temp.expect_error($q$select * from public.person_document_checks limit 1$q$, 'anon reads person_document_checks');
 select pg_temp.check((select count(*) = 0 from storage.objects where bucket_id = 'verification' and name like '59a00000-%'),
@@ -227,6 +348,8 @@ select pg_temp.expect_error($q$select public.admin_set_driving_classes('59e00000
   'other member sets driving classes');
 select pg_temp.check((select count(*) = 4 from public.guide_public_checks('59a10000-0000-4000-8000-00000000000a')),
                      'other member sees the same public checks');
+select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59d10000-0000-4000-8000-00000000000d')),
+                     'another signed-in member gets nothing for a pending guide');
 reset role;
 
 -- An admin with a one-step session is refused too.
@@ -248,6 +371,70 @@ select pg_temp.expect_error($q$insert into public.person_documents (user_id, kin
   'legacy-guide-upload', 'guide_private')$q$, 'a copied row with a name the old sign-up never made');
 select pg_temp.expect_error($q$update public.person_documents set copied_from = null
   where user_id = '59a00000-0000-4000-8000-00000000000a' and copied_from = 'guide_private'$q$, 'copied_from cannot change');
+
+-- 6. Badge sync when a check ends: the new check ends and the old field must not bring the badge back.
+select set_config('request.jwt.claims', '{"sub":"59c00000-0000-4000-8000-00000000000c","role":"authenticated","aal":"aal2"}', true);
+set local role authenticated;
+select public.admin_end_check(
+  (select id from public.person_document_checks where document_id = '59e00000-0000-4000-8000-000000000001' and ended_at is null),
+  'Test: ID card reported stolen');
+reset role;
+select pg_temp.check((select identity_checked_at is null and licence_checked_at is not null
+                      from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
+                     'ending the ID check clears identity_checked_at (no "ID and licence checked" badge)');
+select pg_temp.check((select count(*) = 0 from public.guide_public_checks('59a10000-0000-4000-8000-00000000000a') where kind = 'identity'),
+                     'ended ID check is not public');
+-- A renewal: a newer accepted ID ends the old check and the field follows the new one.
+insert into public.person_documents (id, user_id, kind, path, notice_version, review_state, reviewed_at) values
+  ('59e00000-0000-4000-8000-000000000031', '59a00000-0000-4000-8000-00000000000a', 'identity',
+   '59a00000-0000-4000-8000-00000000000a/59e00000-0000-4000-8000-000000000031.webp', 'privacy-2026-11-b', 'accepted', now());
+insert into public.person_document_checks (user_id, kind, document_id, method)
+values ('59a00000-0000-4000-8000-00000000000a', 'identity', '59e00000-0000-4000-8000-000000000031', 'nida_card');
+select pg_temp.check((select identity_checked_at is not null from public.guides where id = '59a10000-0000-4000-8000-00000000000a'),
+                     'a new ID check sets the field again');
+
+-- 7. The copy script, on made-up old sign-up files ---------------------------------------
+-- Guide G: an unchecked ID in G's own folder (copied), a licence already checked (not copied), and a
+-- first-aid path that points into guide A's folder (not copied). Guide H: an ID path in H's folder
+-- whose file belongs to another account (wrong owner, not copied).
+insert into storage.objects (bucket_id, name, owner_id) values
+  ('verification', '59f00001-0000-4000-8000-000000000001/guide-id-1791234567001.jpg', '59f00001-0000-4000-8000-000000000001'),
+  ('verification', '59f00001-0000-4000-8000-000000000001/guide-licence-1791234567002.jpg', '59f00001-0000-4000-8000-000000000001'),
+  ('verification', '59a00000-0000-4000-8000-00000000000a/guide-first-aid-1791234567003.jpg', '59a00000-0000-4000-8000-00000000000a'),
+  ('verification', '59f00002-0000-4000-8000-000000000002/guide-id-1791234567004.jpg', '59a00000-0000-4000-8000-00000000000a');
+insert into public.guide_private (guide_id, id_document_path, license_document_path, first_aid_document_path) values
+  ('59f10001-0000-4000-8000-000000000001', 'verification/59f00001-0000-4000-8000-000000000001/guide-id-1791234567001.jpg',
+   '59f00001-0000-4000-8000-000000000001/guide-licence-1791234567002.jpg', '59a00000-0000-4000-8000-00000000000a/guide-first-aid-1791234567003.jpg'),
+  ('59f10002-0000-4000-8000-000000000002', '59f00002-0000-4000-8000-000000000002/guide-id-1791234567004.jpg', null, null);
+update public.guides set licence_checked_at = now() - interval '100 days' where id = '59f10001-0000-4000-8000-000000000001';
+
+select pg_temp.check((select private.copy_legacy_guide_documents() >= 1), 'copy script copies the unchecked file');
+select pg_temp.check((select count(*) = 1 from public.person_documents
+                      where user_id = '59f00001-0000-4000-8000-000000000001' and copied_from = 'guide_private'),
+                     'only the unchecked file in the guide''s own folder is copied');
+select pg_temp.check((select kind = 'identity' and review_state = 'waiting' and uploaded_at between now() - interval '1 minute' and now() + interval '1 minute'
+                      from public.person_documents where user_id = '59f00001-0000-4000-8000-000000000001' and copied_from = 'guide_private'),
+                     'the copy is a waiting ID with uploaded_at = the copy time');
+select pg_temp.check((select count(*) = 0 from public.person_documents where path like '%guide-licence-1791234567002%'),
+                     'an already-checked document is not copied');
+select pg_temp.check((select count(*) = 0 from public.person_documents where path like '%guide-first-aid-1791234567003%'),
+                     'a path in another person''s folder is not copied');
+select pg_temp.check((select count(*) = 0 from public.person_documents where user_id = '59f00002-0000-4000-8000-000000000002'),
+                     'a file with the wrong owner is not copied');
+select pg_temp.check((select private.copy_legacy_guide_documents() = 0), 'a second run copies nothing');
+set local role anon;
+select pg_temp.expect_error($q$select private.copy_legacy_guide_documents()$q$, 'anon runs the copy script');
+reset role;
+
+-- The guide withdraws the copied ID: its old guide_private path is cleared (the sweep deletes the file).
+select set_config('request.jwt.claims', '{"sub":"59f00001-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+select public.withdraw_my_document((select id from public.person_documents
+                                    where user_id = '59f00001-0000-4000-8000-000000000001' and copied_from = 'guide_private'));
+reset role;
+select pg_temp.check((select id_document_path is null and license_document_path is not null
+                      from public.guide_private where guide_id = '59f10001-0000-4000-8000-000000000001'),
+                     'withdrawing a copied row clears its old path only');
 
 select 'all passed' as result;
 

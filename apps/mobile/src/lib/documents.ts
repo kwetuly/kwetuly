@@ -22,6 +22,13 @@ export async function loadMyGuideDocuments(userId: string): Promise<OwnGuideDocu
   return (data ?? []) as OwnGuideDocument[];
 }
 
+/** Ids of the guide's documents whose check has not ended (an ended check no longer counts in step 3). */
+export async function loadMyCurrentCheckDocumentIds(userId: string): Promise<string[]> {
+  const { data, error } = await supabase.from('person_document_checks').select('document_id').eq('user_id', userId).is('ended_at', null).is('provider_id', null);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as { document_id: string | null }[]).flatMap((c) => (c.document_id ? [c.document_id] : []));
+}
+
 /**
  * The checks travellers may see: kind, title (courses) and the day checked, only for approved,
  * non-sample guides (public.guide_public_checks). Before that migration is applied the function is

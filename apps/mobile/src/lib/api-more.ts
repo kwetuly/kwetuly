@@ -275,6 +275,11 @@ export async function saveGuideProfile(
   check((await supabase.from('guide_private').upsert(privateData)).error);
 }
 
+/** Step 4 "Send for checking": the server checks steps 1 to 4 again and records the time (S8). */
+export async function submitGuideForChecking() {
+  check((await supabase.rpc('submit_guide_for_checking')).error);
+}
+
 export type GuideCalls = { call_enabled: boolean; call_price_usd: number | null; call_minutes: number; call_topics: string[] };
 
 /** The guide's saved prep call settings, read from the database (sign-up step 6, before saving). */

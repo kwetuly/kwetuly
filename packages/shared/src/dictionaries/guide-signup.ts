@@ -23,6 +23,7 @@ const en = {
   sendNotReady: 'Please finish steps 1 to 4 first. Then you can send your profile for checking.',
   sendMissing: 'Still to do: {steps}',
   send: 'Send for checking',
+  sendError: 'Sorry, your profile could not be sent for checking. Please make sure steps 1 to 4 are done, then try again.',
   sent: 'Asante. Your profile is with Kwetuly for checking. Steps 5 and 6 are optional, whenever you like.',
   continuePage: 'Continue to step 5',
 
@@ -65,6 +66,7 @@ const sw: GuideSignupText = {
   sendNotReady: 'Tafadhali maliza hatua ya 1 hadi ya 4 kwanza. Kisha unaweza kutuma wasifu wako ukaguliwe.',
   sendMissing: 'Bado kufanya: {steps}',
   send: 'Tuma ukaguliwe',
+  sendError: 'Samahani, wasifu wako haukuweza kutumwa ukaguliwe. Tafadhali hakikisha hatua ya 1 hadi ya 4 zimekamilika, kisha jaribu tena.',
   sent: 'Asante. Wasifu wako uko kwa Kwetuly kwa ukaguzi. Hatua ya 5 na ya 6 si lazima, ukipenda.',
   continuePage: 'Endelea na hatua ya 5',
 

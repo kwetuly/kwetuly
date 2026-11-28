@@ -15,9 +15,18 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DRIVING_CLASS = /^[A-Z][0-9]?$/;
 
-/** "b, C1 d" -> ['B', 'C1', 'D']; null when a class does not look like one (the database checks again). */
-function drivingClasses(value: string): string[] | null {
-  const list = [...new Set(value.toUpperCase().split(/[\s,;]+/).filter(Boolean))];
+/**
+ * Forgiving: "class b, C1 and d", "B/C1/D" or "b c1 d" all give ['B', 'C1', 'D']. Words such as
+ * "class", "classes", "and", "na" are dropped. Null when something is left that is not a class (the
+ * database checks again).
+ */
+function normaliseDrivingClasses(value: string): string[] | null {
+  const words = value
+    .toUpperCase()
+    .replace(/\b(CLASS(ES)?|DARAJA|AND|NA)\b/g, ' ')
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean);
+  const list = [...new Set(words)];
   if (list.length > 12 || list.some((c) => !DRIVING_CLASS.test(c))) return null;
   return list.sort();
 }
@@ -47,7 +56,7 @@ export async function reviewDocument(formData: FormData) {
   if (decision === 'accept' && dated && !DATE.test(validUntil)) done(back, { e: 'date_needed' }, `#doc-${id}`);
   if (decision === 'reject' && !(documentRejectReasons as readonly string[]).includes(reason)) done(back, { e: 'reason_needed' }, `#doc-${id}`);
   // Driving licence: the classes the admin reads on it (optional; admin_set_driving_classes checks the kind).
-  const classes = decision === 'accept' && kind === 'driving_licence' ? drivingClasses(String(formData.get('driving_classes') ?? '')) : [];
+  const classes = decision === 'accept' && kind === 'driving_licence' ? normaliseDrivingClasses(String(formData.get('driving_classes') ?? '')) : [];
   if (classes === null) done(back, { e: 'classes' }, `#doc-${id}`);
 
   const supabase = await createClient();
@@ -69,6 +78,19 @@ export async function reviewDocument(formData: FormData) {
     if (classesError) done(back, { ok: 'accepted', e: 'classes_not_saved' });
   }
   done(back, { ok: decision === 'accept' ? 'accepted' : 'rejected' });
+}
+
+/** Sets the classes again on an accepted driving licence (the retry after "not saved", or a correction). */
+export async function setDrivingClasses(formData: FormData) {
+  const { back } = await adminOnly(formData);
+  const id = String(formData.get('document_id') ?? '');
+  if (!UUID.test(id)) done(back, { e: 'not_found' }, '#checks');
+  const classes = normaliseDrivingClasses(String(formData.get('driving_classes') ?? ''));
+  if (classes === null) done(back, { e: 'classes' }, '#checks');
+  const supabase = await createClient();
+  const { error } = await supabase.rpc('admin_set_driving_classes', { p_document: id, p_classes: classes });
+  if (error) done(back, { e: 'classes_not_saved' }, '#checks');
+  done(back, { ok: 'classes' }, '#checks');
 }
 
 export async function endCheck(formData: FormData) {

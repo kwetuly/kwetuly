@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { CALL_TOPICS, GROUP_SIZES, GUIDE_EXPERTISE, GUIDE_LANGUAGES, GUIDE_LINK_KINDS, GUIDE_SPECIALTIES, JOB_ROLES, MEDIA_COLUMNS, PROFILE_LINK_COLUMNS, REGIONS, SWITCHED_GUIDE_LINK_KINDS, USER_LINK_REL, canSendForChecking, guideDocumentsDone, legacyUploads, OWN_GUIDE_DOCUMENT_COLUMNS, guideSignupText, guideStatusText, linkErrorMessage, profileCompletion, profileLinkErrorMessage, safeExternalUrl, verificationText, reserveText, guideStepProgress, guideProgressLine, guideProgressText, profileLinksText, uploadsText, vipHosting, type MediaItem, type OwnGuideDocument, type ProfileLinkColumn, type VipPackage } from '@kwetuly/shared';
+import { CALL_TOPICS, GROUP_SIZES, GUIDE_EXPERTISE, GUIDE_LANGUAGES, GUIDE_LINK_KINDS, GUIDE_SPECIALTIES, JOB_ROLES, MEDIA_COLUMNS, PROFILE_LINK_COLUMNS, REGIONS, SWITCHED_GUIDE_LINK_KINDS, USER_LINK_REL, canSendForChecking, guideDocumentsDone, legacyUploads, OWN_GUIDE_DOCUMENT_COLUMNS, guideDocumentsText, tanzaniaToday, guideSignupText, guideStatusText, linkErrorMessage, profileCompletion, profileLinkErrorMessage, safeExternalUrl, verificationText, reserveText, guideStepProgress, guideProgressLine, guideProgressText, profileLinksText, uploadsText, vipHosting, type MediaItem, type OwnGuideDocument, type ProfileLinkColumn, type VipPackage } from '@kwetuly/shared';
 import { StepProgress } from '@/components/step-progress';
 import { BookingLinkEntry } from './booking-link/entry';
 import { bookingLinkOn } from './booking-link/feature';
@@ -162,7 +162,11 @@ async function GuideEditor({
     ? await supabase.from('person_documents').select(OWN_GUIDE_DOCUMENT_COLUMNS).eq('user_id', user.id).is('provider_id', null).order('uploaded_at', { ascending: false }).returns<OwnGuideDocument[]>()
     : { data: [] as OwnGuideDocument[] };
   const documents = ownDocuments ?? [];
-  const documentsDone = guideDocumentsDone(documents, details);
+  // Checks that have not ended: an accepted document whose check ended no longer counts (QA L5).
+  const { data: currentChecks } = guide
+    ? await supabase.from('person_document_checks').select('document_id').eq('user_id', user.id).is('ended_at', null).is('provider_id', null).returns<{ document_id: string | null }[]>()
+    : { data: [] as { document_id: string | null }[] };
+  const documentsDone = guideDocumentsDone(documents, details, (currentChecks ?? []).flatMap((c) => (c.document_id ? [c.document_id] : [])));
   // Step 4 "your trips": packages sent for checking or approved (drafts and refused ones do not count).
   const { count: tripCount } = guide
     ? await supabase.from('guide_packages').select('id', { count: 'exact', head: true }).eq('guide_id', guide.id).in('status', ['pending', 'approved'])
@@ -221,6 +225,7 @@ async function GuideEditor({
       ['pl_website', 'pl_website_blocked', 'pl_google', 'pl_youtube', 'pl_instagram', 'pl_facebook', 'pl_tiktok', 'pl_save', 'pl_off'].map((code) => [code, profileLinkErrorMessage(code, locale) ?? pl.saveError]),
     ),
     vip: s.vipError,
+    send: s.sendError,
     vip_partial: s.vipPartial,
   };
   const progress = guideStepProgress({ guide, idDocument: documentsDone.identity, licenceDocument: documentsDone.licence, tripCount: tripCount ?? 0 });
@@ -261,6 +266,26 @@ async function GuideEditor({
               )}
             </section>
           </>
+        )}
+        {/* Step 3: documents save themselves as they upload (S9), so, like the page photos, they sit
+            outside the step's form: Enter in a document field never sends the step. */}
+        {step === 'documents' && (
+          <div className="mt-6 space-y-3">
+            <p className="text-sm text-muted">{t.checks.documentsNote} {t.checks.recheckNote}</p>
+            {guide ? (
+              <MediaField
+                field="document"
+                userId={user.id}
+                locale={locale}
+                supabaseUrl={process.env.NEXT_PUBLIC_SUPABASE_URL!}
+                today={tanzaniaToday()}
+                initial={documents}
+                legacy={legacyUploads(details, guide, documents)}
+              />
+            ) : (
+              <p className="card text-sm text-muted">{guideDocumentsText(locale).needSaveFirst}</p>
+            )}
+          </div>
         )}
         {/* Refusals come back into the form, which keeps everything typed (KeepForm). */}
         {/* key: a message from one step never shows on the next. */}
@@ -330,17 +355,6 @@ async function GuideEditor({
                 <Field label={d.registration}><input className="field" name="registration_number" defaultValue={details?.registration_number ?? ''} /></Field>
                 <Field label={d.kinapa}><input className="field" name="kinapa_tanapa_id" defaultValue={details?.kinapa_tanapa_id ?? ''} /></Field>
               </div>
-              <p className="text-sm text-muted">{t.checks.documentsNote} {t.checks.recheckNote}</p>
-              {/* Many files, each straight to the private verification bucket (MediaField document mode, S9). */}
-              <MediaField
-                field="document"
-                userId={user.id}
-                locale={locale}
-                supabaseUrl={process.env.NEXT_PUBLIC_SUPABASE_URL!}
-                today={now.toISOString().slice(0, 10)}
-                initial={documents}
-                legacy={legacyUploads(details, guide, documents)}
-              />
             </>
           )}
 

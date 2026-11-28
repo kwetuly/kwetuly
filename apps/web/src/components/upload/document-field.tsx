@@ -2,11 +2,13 @@
 
 // MediaField's document mode (slice S9, design section 9.2 "document"): many private files per guide
 // in person_documents. Photos are redrawn in the browser (WebP, at most 2400 px, no location data);
-// PDFs are sent as they are, after their first bytes say they really are a PDF. Each file goes to the
-// PRIVATE `verification` bucket ({user}/{id}.{ext}) with its own progress bar, then the server action
-// adds the row. Nothing here is ever public: travellers only see the checks Kwetuly records.
+// PDFs are sent as they are, after their first bytes say they really are a PDF (checked here, on the
+// device only: the server and the database check the kind, title, date, path and that the file is
+// there, not its bytes). Each file goes to the PRIVATE `verification` bucket ({user}/{id}.{ext}) with
+// its own progress bar, then the server action adds the row. Nothing here is ever public: travellers
+// only see the checks Kwetuly records. It sits outside the step's form (it saves itself).
 import Link from 'next/link';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CheckCircle2, FileText, Loader2 } from 'lucide-react';
 import {
@@ -15,10 +17,10 @@ import {
   UPLOAD_SPECS,
   checkDocumentInput,
   detectDocumentFileType,
+  keptDocumentCount,
   fillText,
   guideDocumentsText,
   personDocumentPath,
-  uploadsText,
   verificationText,
   type GuideDocumentKind,
   type LegacyUpload,
@@ -45,7 +47,9 @@ type Item = {
   kind: GuideDocumentKind;
   title: string | null;
   validUntil: string | null;
-  status: 'preparing' | 'uploading' | 'finishing' | 'failed';
+  status: 'waiting' | 'preparing' | 'uploading' | 'finishing' | 'failed';
+  /** The details (title or date) were refused: offer "Change the details", not "Try again". */
+  fixable?: boolean;
   progress: number;
   error: string | null;
   id: string;
@@ -82,7 +86,6 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
   const router = useRouter();
   const v = verificationText(locale);
   const g = guideDocumentsText(locale);
-  const u = uploadsText(locale);
   const spec = UPLOAD_SPECS.document;
   const [documents, setDocuments] = useState(initial);
   const [items, setItems] = useState<Item[]>([]);
@@ -94,11 +97,26 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
   const [dropping, setDropping] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const dated = (DATED_GUIDE_DOCUMENT_KINDS as readonly string[]).includes(kind);
+  const busy = items.some((i) => i.status !== 'failed');
+  const done = useRef(0);
+  const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
+
+  // Leaving the page while a file is on its way would stop it: ask first.
+  useEffect(() => {
+    if (!busy) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = g.leaveWarning;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [busy, g.leaveWarning]);
 
   const errorText = (code: DocumentErrorCode | string): string =>
     ({
       consent: v.errors.consent,
       title: v.errors.title,
+      titleWords: g.titleWords,
       date: v.errors.date,
       datePast: v.errors.datePast,
       too_many: v.errors.tooMany,
@@ -156,8 +174,18 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
       router.refresh();
     } catch (error) {
       const code = error instanceof DecodeError ? 'decode' : error instanceof Error ? error.message : 'generic';
-      patch(item.key, { status: 'failed', error: errorText(code) });
+      const fixable = code === 'title' || code === 'titleWords' || code === 'date' || code === 'datePast' || code === 'kind';
+      patch(item.key, { status: 'failed', error: errorText(code), fixable });
     }
+  }
+
+  /** "Change the details": the refused file's kind, title and date go back into the form. */
+  function fix(item: Item) {
+    setKind(item.kind);
+    setTitle(item.title ?? '');
+    setValidUntil(item.validUntil ?? '');
+    setItems((list) => list.filter((i) => i.key !== item.key));
+    setMessage(null);
   }
 
   function accept(files: File[]) {
@@ -166,7 +194,8 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
     if (!consent) return setMessage({ tone: 'error', text: v.errors.consent });
     const problem = checkDocumentInput({ kind, title, validUntil }, today);
     if (problem) return setMessage({ tone: 'error', text: errorText(problem) });
-    const open = documents.filter((d) => d.review_state === 'waiting' || d.review_state === 'accepted').length + items.length;
+    // The same count as the database cap: every row whose file is still kept, plus the files on their way.
+    const open = keptDocumentCount(documents) + items.length;
     const picked = files.slice(0, Math.max(0, spec.maxCount - open));
     if (!picked.length) return setMessage({ tone: 'error', text: v.errors.tooMany });
     for (const file of picked) {
@@ -180,7 +209,7 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
       kind,
       title: kind === 'other' ? title.trim() : null,
       validUntil: dated ? validUntil : null,
-      status: 'preparing',
+      status: 'waiting',
       progress: 0,
       error: null,
       id: crypto.randomUUID(),
@@ -188,8 +217,15 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
     }));
     setItems((list) => [...list, ...added]);
     // One file after another keeps mobile data light; each has its own progress bar.
+    done.current = 0;
+    setBatch({ done: 0, total: added.length });
     void (async () => {
-      for (const item of added) await run(item);
+      for (const item of added) {
+        await run(item);
+        done.current += 1;
+        setBatch({ done: done.current, total: added.length });
+      }
+      setBatch(null);
     })();
   }
 
@@ -204,6 +240,8 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
 
   const day = (value: string) => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Dar_es_Salaam' }).format(new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00Z` : value));
   const shown = documents.filter((d) => d.review_state !== 'withdrawn');
+  const stateText = (item: Item) =>
+    item.status === 'finishing' ? g.saving : item.status === 'uploading' ? fillText(g.states.uploading, { percent: item.progress }) : item.status === 'waiting' ? g.states.waiting : g.states.preparing;
 
   return (
     <section aria-labelledby="documents-title" className="card space-y-4">
@@ -213,7 +251,7 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
 
       <div className="space-y-2 rounded-[5px] bg-surface p-3">
         <p className="text-sm text-muted">{v.noticeBody}</p>
-        <Link href={`/${locale}/privacy`} className="text-sm font-semibold text-forest underline">{v.noticeLink}</Link>
+        <Link href={`/${locale}/privacy`} className="text-sm font-semibold text-forest underline">{g.privacyLink}</Link>
         <label className="flex items-start gap-3 font-semibold">
           <input type="checkbox" className="mt-1 size-5 shrink-0 accent-forest" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
           <span>{v.noticeAgree}</span>
@@ -232,6 +270,7 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
           <label className="block">
             <span className="label">{v.titleLabel}</span>
             <input className="field" value={title} maxLength={80} placeholder={v.titleHint} onChange={(e) => setTitle(e.target.value)} />
+            <span className="mt-1 block text-xs text-muted">{g.titlePublic}</span>
           </label>
         )}
         {dated && (
@@ -278,6 +317,10 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
         />
       </div>
 
+      {/* One calm status line for the whole batch; the per-file lines are not read out one by one. */}
+      <p aria-live="polite" className={batch ? 'text-sm font-semibold' : 'sr-only'}>
+        {batch ? fillText(g.sendingApp, { done: Math.min(batch.done + 1, batch.total), total: batch.total }) : ''}
+      </p>
       {items.length > 0 && (
         <ul className="space-y-3" aria-label={g.title}>
           {items.map((item) => (
@@ -285,9 +328,9 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
               <FileText className="size-6 shrink-0 text-leaf-dark" aria-hidden />
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="truncate text-sm font-semibold">{item.title ? `${v.kinds[item.kind]}: ${item.title}` : v.kinds[item.kind]} · {item.name}</p>
-                <p className="flex items-center gap-1.5 text-sm text-muted" aria-live="polite">
-                  {item.status !== 'failed' && <Loader2 className="size-4 animate-spin" aria-hidden />}
-                  {item.status === 'failed' ? <span className="text-red-700">{g.failed}. {item.error}</span> : item.status === 'finishing' ? g.saving : fillText(u.queue[item.status], { percent: item.progress })}
+                <p className="flex items-center gap-1.5 text-sm text-muted">
+                  {item.status !== 'failed' && item.status !== 'waiting' && <Loader2 className="size-4 animate-spin" aria-hidden />}
+                  {item.status === 'failed' ? <span className="text-red-700" role="alert">{g.failed}. {item.error}</span> : stateText(item)}
                 </p>
                 <div role="progressbar" aria-label={item.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={item.progress} className="h-2 overflow-hidden rounded-[5px] bg-line">
                   <div className={`h-full rounded-[5px] ${item.status === 'failed' ? 'bg-red-700' : 'bg-leaf'}`} style={{ width: `${item.progress}%` }} />
@@ -295,7 +338,11 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
               </div>
               {item.status === 'failed' && (
                 <div className="flex shrink-0 flex-col gap-1 text-sm">
-                  <button type="button" className="font-semibold text-forest underline" onClick={() => void run(item)}>{g.retry}</button>
+                  {item.fixable ? (
+                    <button type="button" className="font-semibold text-forest underline" onClick={() => fix(item)}>{g.fixDetails}</button>
+                  ) : (
+                    <button type="button" className="font-semibold text-forest underline" onClick={() => void run(item)}>{g.retry}</button>
+                  )}
                   <button type="button" className="font-semibold text-muted underline" onClick={() => setItems((list) => list.filter((i) => i.key !== item.key))}>{g.cancel}</button>
                 </div>
               )}
@@ -341,7 +388,7 @@ export function DocumentField({ userId, locale, supabaseUrl, today, initial, leg
           </>
         )}
       </div>
-      <p className="text-xs text-muted">{g.privateNote} {g.savedNote}</p>
+      <p className="text-xs text-muted">{g.savedNote}</p>
     </section>
   );
 }
