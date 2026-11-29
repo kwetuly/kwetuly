@@ -89,9 +89,22 @@ values ('e1e1e1e1-0000-4000-8000-0000000000e1', 'a1a1a1a1-0000-4000-8000-0000000
        ('e2e2e2e2-0000-4000-8000-0000000000e2', 'd4d4d4d4-0000-4000-8000-0000000000d4', 'CR pending lodge', 'Moshi', 'lodge', 'pending');
 insert into t_ids (k, id) values ('listing_on', gen_random_uuid()), ('listing_off', gen_random_uuid()),
   ('review_ok', gen_random_uuid()), ('review_hidden', gen_random_uuid()), ('review_pending_guide', gen_random_uuid());
-insert into public.listings (id, provider_id, pillar, category, title, region, is_published)
-select id, 'e1e1e1e1-0000-4000-8000-0000000000e1', 'safari', 'gear_rental', 'CR tent', 'Arusha', k = 'listing_on'
-from t_ids where k in ('listing_on', 'listing_off');
+-- Works with and without S12 (marketplace): 'outdoor_gear' is allowed by both (before S12 category is
+-- free text). With S12 a listing also has a review status and must be 'approved' to be shown and
+-- reported, so the status column is set only when it exists. No S12 object is needed.
+create function pg_temp.add_listing(p_id uuid, p_published boolean) returns void language plpgsql as $$
+begin
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'listings' and column_name = 'status') then
+    execute format($i$insert into public.listings (id, provider_id, pillar, category, title, region, is_published, status)
+                      values (%L, 'e1e1e1e1-0000-4000-8000-0000000000e1', 'safari', 'outdoor_gear', 'CR tent', 'Arusha', %L, %L)$i$,
+                   p_id, p_published, case when p_published then 'approved' else 'draft' end);
+  else
+    insert into public.listings (id, provider_id, pillar, category, title, region, is_published)
+    values (p_id, 'e1e1e1e1-0000-4000-8000-0000000000e1', 'safari', 'outdoor_gear', 'CR tent', 'Arusha', p_published);
+  end if;
+end $$;
+select pg_temp.add_listing(id, k = 'listing_on') from t_ids where k in ('listing_on', 'listing_off');
 insert into public.guide_reviews (id, guide_id, author_id, author_name, rating, body, hidden)
 values ((select id from t_ids where k = 'review_ok'), '97979797-0000-4000-8000-000000000097', 'b2b2b2b2-0000-4000-8000-0000000000b2', 'CR B', 5, 'A made-up test review.', false),
        ((select id from t_ids where k = 'review_hidden'), '97979797-0000-4000-8000-000000000097', 'd4d4d4d4-0000-4000-8000-0000000000d4', 'CR D', 1, 'A made-up hidden review.', true),

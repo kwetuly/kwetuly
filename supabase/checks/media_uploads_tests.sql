@@ -77,7 +77,9 @@ select 'cover1', s.id, s.path, s.thumb_path
 from public.start_media_upload('cover', 'guide', '97979797-0000-4000-8000-000000000097', 'webp', 'photo-consent-2026-11') s;
 select pg_temp.check((select bucket = 'media-staging' from public.start_media_upload('gallery', 'guide', '97979797-0000-4000-8000-000000000097', 'webp', 'photo-consent-2026-11')),
                      'uploads go to the private staging bucket (M1)');
-select pg_temp.check((select state = 'uploading' and consented_at is not null from public.media m join t_ids t on t.id = m.id where t.k = 'cover1'),
+-- consented_at is not in the owner's column grants; owners read it through public.my_media (N6).
+select pg_temp.check((select state = 'uploading' and consented_at is not null
+                      from public.my_media('guide', '97979797-0000-4000-8000-000000000097') m join t_ids t on t.id = m.id where t.k = 'cover1'),
                      'new row is uploading, consent time set');
 
 select pg_temp.expect_error($q$select * from public.start_media_upload('cover', 'guide', '98989898-0000-4000-8000-000000000098', 'webp', 'photo-consent-2026-11')$q$,
@@ -97,8 +99,11 @@ select pg_temp.expect_error($q$insert into public.media (owner_id, subject_kind,
 insert into t_ids (k, id, path, thumb)
 select 'cover2', s.id, s.path, s.thumb_path
 from public.start_media_upload('cover', 'guide', '97979797-0000-4000-8000-000000000097', 'webp', 'photo-consent-2026-11') s;
+-- removed_reason is not in the client column grants (and not in my_media), so this is read as postgres.
+reset role;
 select pg_temp.check((select state = 'removed' and removed_reason = 'replaced' from public.media m join t_ids t on t.id = m.id where t.k = 'cover1'),
                      'a new cover start gives up the unfinished one');
+set local role authenticated;
 
 -- Clients cannot finish, check or rewrite rows.
 select pg_temp.expect_error($q$update public.media set state = 'live' where id = (select id from t_ids where k = 'cover2')$q$, 'owner sets live');
