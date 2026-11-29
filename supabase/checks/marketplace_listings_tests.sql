@@ -568,6 +568,22 @@ select pg_temp.check(exists (select 1 from private.media_sweep_hits() s where s.
                              and s.name = (select path from t_ids where k = 'p1') and s.reason = 'unpublished'), 'sweep lists the stray copy');
 select pg_temp.check(not exists (select 1 from private.media_sweep_hits() s where s.bucket_id = 'media'
                                  and s.name = (select path from t_ids where k = 'p2')), 'sweep keeps the public copy');
+-- With S6 applied, its blocked avatar originals stay in the sweep (second file, section E); without S6
+-- the sweep still runs.
+do $$
+begin
+  if to_regclass('private.blocked_avatar_objects') is not null then
+    insert into storage.objects (bucket_id, name, owner_id, metadata)
+    values ('avatars', 'mk-test/blocked-original.webp', null, '{"size": 1000, "mimetype": "image/webp"}');
+    execute $x$insert into private.blocked_avatar_objects (name, reason) values ('mk-test/blocked-original.webp', 'removed')$x$;
+    if not exists (select 1 from private.media_sweep_hits() s
+                   where s.bucket_id = 'avatars' and s.name = 'mk-test/blocked-original.webp' and s.reason = 'blocked') then
+      raise exception 'FAIL: the sweep keeps S6''s blocked avatar originals';
+    end if;
+  else
+    perform 1 from private.media_sweep_hits();
+  end if;
+end $$;
 
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;

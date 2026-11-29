@@ -80,6 +80,11 @@ describe('marketplace matches the migration', () => {
     }
     expect(main).toContain("raise exception 'marketplace:not_ready'");
   });
+  it('the sweep keeps the S6 blocked avatar rows when S6 is there', () => {
+    expect(fixes).toContain("if to_regclass('private.blocked_avatar_objects') is not null then");
+    expect(fixes).toContain("join private.blocked_avatar_objects b on b.name = o.name");
+    expect(fixes).toContain("where o.bucket_id = ''avatars''");
+  });
   it('both migrations stay under 60 KB', () => {
     expect(Buffer.byteLength(main, 'utf8')).toBeLessThan(60 * 1024);
     expect(Buffer.byteLength(fixes, 'utf8')).toBeLessThan(60 * 1024);

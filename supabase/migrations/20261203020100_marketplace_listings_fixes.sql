@@ -5,7 +5,8 @@
 --
 -- Slice S12, second file (QA and security re-checks 2026-11-28): the item guard, the variant guard,
 -- the product photo guard and remove_my_media, the check of published copies, and the admin review.
--- Needs: 20261203020000_marketplace_listings.sql and everything it needs.
+-- Needs: 20261203020000_marketplace_listings.sql and everything it needs. Works with or without S6
+-- (20261203000100_copy_provider_photos.sql); with S6, section E keeps S6's 'blocked' sweep rows.
 -- The first file creates placeholder guards (section 10) that refuse every client write with
 -- 'marketplace:not_ready'; this file replaces their bodies and triggers. If this file fails, run it again.
 --
@@ -49,6 +50,8 @@
 --   private.media_published_problem(uuid), public.admin_listing_queue(int, uuid),
 --   public.admin_review_listing(uuid, text, text, timestamptz, uuid[]), public.admin_publish_product_media(uuid).
 --   Without this file the first one has no guards: undo the first file too, or apply this one again.
+--   private.media_sweep_hits() goes back to the first file's version (section E: then S6's 'blocked' rows
+--   drop out of the sweep).
 
 -- ---------------------------------------------------------------------------
 -- Helpers
@@ -606,3 +609,69 @@ revoke all on function public.admin_publish_product_media(uuid) from public, ano
 grant execute on function public.admin_listing_queue(int, uuid) to authenticated;
 grant execute on function public.admin_review_listing(uuid, text, text, timestamptz, uuid[]) to authenticated;
 grant execute on function public.admin_publish_product_media(uuid) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- E. Sweep and S6 (20261203000100_copy_provider_photos.sql, branch claude/s6-cover-gallery). S6 adds
+-- a 'blocked' branch to public.svc_media_sweep_list: originals in the `avatars` bucket named in
+-- private.blocked_avatar_objects. The first file re-creates svc_media_sweep_list on top of
+-- private.media_sweep_hits(), which would drop that branch; this version keeps it. S6 is applied before
+-- S12 (block 00 before 02), but the branch is added only when private.blocked_avatar_objects exists, so
+-- this file also works without S6. Rows as in S6: bucket 'avatars', the object name, reason 'blocked'.
+-- ---------------------------------------------------------------------------
+create or replace function private.media_sweep_hits()
+returns table (bucket_id text, name text, reason text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  return query
+    with objs as (
+      select o.bucket_id, o.name, o.created_at, (storage.foldername(o.name))[1] as folder
+      from storage.objects o
+      where o.bucket_id in ('media', 'media-pending', 'media-staging')
+    ),
+    named as (
+      select m.path as name, m.state, m.field, private.media_row_bucket(m.field, m.state) as bucket_id from public.media m
+      union all
+      select m.thumb_path, m.state, m.field, private.media_row_bucket(m.field, m.state) from public.media m
+    ),
+    hits as (
+      select o.bucket_id, o.name, 'no_account'::text as reason
+      from objs o
+      where not exists (select 1 from public.profiles p where p.id::text = o.folder)
+      union all
+      select o.bucket_id, o.name, 'removed'
+      from objs o join named n on n.name = o.name and n.state = 'removed'
+      union all
+      select o.bucket_id, o.name, 'staged'
+      from objs o join named n on n.name = o.name and n.state not in ('uploading', 'removed')
+      where o.bucket_id = 'media-staging'
+      union all
+      select o.bucket_id, o.name, 'published'
+      from objs o join named n on n.name = o.name and n.field = 'product' and n.state in ('live', 'checked')
+      where o.bucket_id = 'media-pending'
+      union all
+      select o.bucket_id, o.name, 'unpublished'
+      from objs o join named n on n.name = o.name and n.field = 'product' and n.state = 'pending'
+      where o.bucket_id = 'media' and o.created_at < now() - interval '24 hours'
+      union all
+      select o.bucket_id, o.name, 'no_row'
+      from objs o
+      where o.created_at < now() - interval '24 hours'
+        and not exists (select 1 from named n where n.name = o.name)
+    )
+    select h.bucket_id, h.name, min(h.reason) from hits h group by h.bucket_id, h.name;
+  if to_regclass('private.blocked_avatar_objects') is not null then
+    return query execute
+      'select o.bucket_id::text, o.name::text, ''blocked''::text
+       from storage.objects o
+       join private.blocked_avatar_objects b on b.name = o.name
+       where o.bucket_id = ''avatars''';
+  end if;
+end;
+$$;
+
+revoke execute on function private.media_sweep_hits() from public, anon, authenticated;
