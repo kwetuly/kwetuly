@@ -366,7 +366,26 @@ reset role;
 update public.providers set is_sample = true where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
 select pg_temp.check((select is_sample and not is_published and status = 'approved' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000006'),
                      'old long-title row hidden and labelled without errors');
+-- Unticking "Sample" sends the business's approved items back to review and clears publish marks
+-- (Walter approved 2026-11-28). f01: a pending photo of c01 already marked for publishing (made by postgres).
+insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, consent_version, consented_at,
+                          state, mime, bytes, width, height, finished_at, publish_ok_at)
+values ('f0f0f0f0-0000-4000-8000-000000000001', 'd1d1d1d1-0000-4000-8000-0000000000d1', 'listing', 'c0c0c0c0-0000-4000-8000-000000000001', 'product',
+        'd1d1d1d1-0000-4000-8000-0000000000d1/f0f0f0f0-0000-4000-8000-000000000001.webp',
+        'd1d1d1d1-0000-4000-8000-0000000000d1/f0f0f0f0-0000-4000-8000-000000000001-thumb.webp', 'photo-consent-2026-11', now(),
+        'pending', 'image/webp', 50000, 1600, 1200, now(), now());
+select pg_temp.check((select status = 'approved' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'), 'c01 approved before unticking');
 update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+select pg_temp.check((select bool_and(status = 'pending' and not is_sample) from public.listings
+                      where id in ('c0c0c0c0-0000-4000-8000-000000000001', 'c0c0c0c0-0000-4000-8000-000000000006')),
+                     'unticking Sample sends approved items back to pending');
+select pg_temp.check((select publish_ok_at is null from public.media where id = 'f0f0f0f0-0000-4000-8000-000000000001'),
+                     'unticking Sample clears the publish marks');
+update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+select pg_temp.check((select status = 'pending' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
+                     'a real business stays as it is when nothing changes');
+-- Back to the state the later sections expect.
+update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
 delete from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000006';
 
 -- 4. Guide seller, limits and unapproved sellers --------------------------------------------------------

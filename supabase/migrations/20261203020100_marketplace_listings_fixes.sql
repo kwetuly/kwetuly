@@ -41,6 +41,8 @@
 --   When an item leaves 'approved' (edit, hide as draft, reject) the publish marks of its pending photos
 --   are cleared. A photo added to an approved item waits as 'pending'; the item stays shown.
 --   The Kwetuly Shop's items, variants and photos are changed and deleted only by trusted callers.
+--   Unticking "Sample" on a business sends its approved items back to 'pending' (section F; Walter
+--   approved 2026-11-28).
 --
 -- Undo: drop trigger listings_guard, listings_guard_delete on public.listings; listing_variants_guard,
 --   listing_variants_deleted on public.listing_variants; media_guard_product on public.media;
@@ -50,6 +52,7 @@
 --   private.media_published_problem(uuid), public.admin_listing_queue(int, uuid),
 --   public.admin_review_listing(uuid, text, text, timestamptz, uuid[]), public.admin_publish_product_media(uuid).
 --   Without this file the first one has no guards: undo the first file too, or apply this one again.
+--   private.listing_sample_follow() goes back to the first file's version (section F).
 --   private.media_sweep_hits() goes back to the first file's version (section E: then S6's 'blocked' rows
 --   drop out of the sweep).
 
@@ -675,3 +678,34 @@ end;
 $$;
 
 revoke execute on function private.media_sweep_hits() from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- F. Unticking "Sample" on a business (Walter approved 2026-11-28, QA Low 5): when a business goes from
+-- sample to real (is_sample true -> false), its approved items go back to 'pending' for checking. The
+-- update runs here as security definer, so the item guard sees a trusted caller and, as for every item
+-- that leaves 'approved', clears the publish marks of its pending photos. Guides keep the first file's
+-- rule (label only). Re-created from the first file (section 4); the triggers there stay as they are.
+-- ---------------------------------------------------------------------------
+create or replace function private.listing_sample_follow()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_table_name = 'providers' then
+    update public.listings l
+    set is_sample = new.is_sample,
+        status = case when old.is_sample and not new.is_sample and l.status = 'approved'
+                      then 'pending'::public.package_status else l.status end
+    where l.provider_id = new.id
+      and (l.is_sample is distinct from new.is_sample
+           or (old.is_sample and not new.is_sample and l.status = 'approved'));
+  else
+    update public.listings l set is_sample = new.is_sample where l.guide_id = new.id and l.is_sample is distinct from new.is_sample;
+  end if;
+  return null;
+end;
+$$;
+
+revoke execute on function private.listing_sample_follow() from public, anon, authenticated;

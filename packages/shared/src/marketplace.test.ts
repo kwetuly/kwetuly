@@ -85,6 +85,10 @@ describe('marketplace matches the migration', () => {
     expect(fixes).toContain("join private.blocked_avatar_objects b on b.name = o.name");
     expect(fixes).toContain("where o.bucket_id = ''avatars''");
   });
+  it('unticking Sample on a business sends approved items back to review (Walter, 2026-11-28)', () => {
+    expect(fixes).toContain('create or replace function private.listing_sample_follow()');
+    expect(fixes).toContain("status = case when old.is_sample and not new.is_sample and l.status = 'approved'");
+  });
   it('both migrations stay under 60 KB', () => {
     expect(Buffer.byteLength(main, 'utf8')).toBeLessThan(60 * 1024);
     expect(Buffer.byteLength(fixes, 'utf8')).toBeLessThan(60 * 1024);
