@@ -208,8 +208,15 @@ select public.svc_release_media((select id from t_ids where k = 'cover2'), 'a1a1
 select pg_temp.check((select finishing_claim is not null from public.media where id = (select id from t_ids where k = 'cover2')), 'release with another claim id does nothing (L-c)');
 select pg_temp.expect_error($q$select * from public.svc_claim_media((select id from t_ids where k = 'cover2'), 'a1a1a1a1-0000-4000-8000-0000000000a1')$q$,
   'second claim within 5 minutes (N3)');
+-- The storage policy helpers are granted to authenticated only (not service_role), so these two run as
+-- postgres. media_upload_slot answers for the caller (auth.uid()), so the owner's claims are set: only
+-- the claim can then make it say no.
+reset role;
+select set_config('request.jwt.claims', '{"sub":"a1a1a1a1-0000-4000-8000-0000000000a1","role":"authenticated","aal":"aal1"}', true);
 select pg_temp.check((select not private.media_path_deletable('media-staging', path) from t_ids where k = 'cover2'), 'staging file kept while claimed (N3)');
 select pg_temp.check((select not private.media_upload_slot('media-staging', path) from t_ids where k = 'cover2'), 'no upload while claimed (N3)');
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+set local role service_role;
 select pg_temp.expect_error($q$select * from public.svc_finish_media((select id from t_ids where k = 'cover2'), 'a1a1a1a1-0000-4000-8000-0000000000a1', (select claim from t_claims where id = (select id from t_ids where k = 'cover2')), 2000, 667)$q$,
   'finish with a cache header other than max-age=3600 (M4)');
 select pg_temp.expect_error($q$select * from public.svc_finish_media((select id from t_ids where k = 'cover2'), 'b2b2b2b2-0000-4000-8000-0000000000b2', (select claim from t_claims where id = (select id from t_ids where k = 'cover2')), 2000, 667)$q$,
