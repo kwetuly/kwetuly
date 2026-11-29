@@ -339,10 +339,14 @@ reset role;
 select set_config('request.jwt.claims', '{"sub":"a1a1a1a1-0000-4000-8000-0000000000a1","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
 select pg_temp.check((select count(*) > 0 from public.my_uploaded_files() where bucket_id = 'media'), 'account deletion lists public photo files by folder');
-select pg_temp.check((select count(*) >= 3 and bool_and(consent_version is not null) from public.my_media('guide', '97979797-0000-4000-8000-000000000097')),
+-- Cover and gallery photos need consent; the avatar row from 1b was started without one (avatars need none).
+select pg_temp.check((select count(*) >= 3 and bool_and(consent_version is not null) from public.my_media('guide', '97979797-0000-4000-8000-000000000097')
+                      where field in ('cover', 'gallery')),
                      'owner reads consent through my_media (N6)');
 select pg_temp.check(public.remove_all_my_media() >= 3, 'remove_all_my_media removes every shown photo');
-select pg_temp.check((select count(*) = 0 from public.media where state <> 'removed'), 'nothing of the owner is left shown');
+-- Limited to the made-up guide: the owner also sees other people's shown photos on a real test project.
+select pg_temp.check((select count(*) = 0 from public.media where subject_id = '97979797-0000-4000-8000-000000000097' and state <> 'removed'),
+                     'nothing of the owner is left shown');
 select pg_temp.check((select bool_and(private.media_path_deletable(bucket_id, name)) from public.my_uploaded_files()
                       where bucket_id in ('media', 'media-pending', 'media-staging')), 'every photo file is now deletable');
 reset role;
