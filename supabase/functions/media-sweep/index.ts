@@ -9,7 +9,7 @@
 //
 // public.svc_media_sweep_list() lists files of removed photos ('removed'), staging copies of finished
 // photos ('staged'), files no row names after 24 hours ('no_row') and files whose account is gone
-// ('no_account'). Security review M3: 'removed' and 'staged' are always deleted. The safety stop
+// ('no_account'), and since S6 blocked originals in `avatars` ('blocked'). Security review M3: 'removed' and 'staged' are always deleted. The safety stop
 // applies only to 'no_row' and 'no_account': if more than MAX_ORPHANS of them, or more than
 // MAX_SHARE of all files (above MIN_BREAK), those are kept and every admin gets an email
 // (public.svc_media_sweep_halted, at most once per 6 hours). Logs only counts, never file names.
@@ -71,8 +71,10 @@ Deno.serve(async (req) => {
   const todo = tripped ? rows.filter((r) => !ORPHAN.has(r.reason)) : rows;
   let removed = 0;
   let failed = 0;
-  for (const bucket of BUCKETS) {
-    const names = todo.filter((r) => r.bucket_id === bucket).map((r) => r.name);
+  // S6 (N3): blocked originals of removed or hidden old business photos are deleted from `avatars`;
+  // nothing else in that bucket is ever touched here.
+  for (const bucket of [...BUCKETS, 'avatars']) {
+    const names = todo.filter((r) => r.bucket_id === bucket && (bucket !== 'avatars' || r.reason === 'blocked')).map((r) => r.name);
     for (let i = 0; i < names.length; i += BATCH) {
       const batch = names.slice(i, i + BATCH);
       const { data: gone, error: rmError } = await db.storage.from(bucket).remove(batch);

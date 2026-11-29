@@ -31,3 +31,4 @@ export * from './steps';
 export * from './features';
 export * from './uploads';
 export * from './marketplace';
+export * from './reports';
