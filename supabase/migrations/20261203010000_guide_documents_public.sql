@@ -79,6 +79,7 @@
 --     person_checks_method check (... the expression in 20261122000000 ...);
 --   drop trigger guides_guard_check_sync on public.guides;
 --   drop function private.guard_guide_check_sync();
+--   drop function private.guide_has_check_row(uuid, public.person_document_kind);
 --   alter table public.guides drop column licence_valid_until;
 --   drop trigger person_checks_sync_guide_insert on public.person_document_checks;
 --   drop trigger person_checks_sync_guide_end on public.person_document_checks;
