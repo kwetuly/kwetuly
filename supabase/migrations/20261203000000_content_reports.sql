@@ -19,8 +19,17 @@
 -- Crew and team reports are allowed by the table but refused by report_content until S16 adds the
 -- crew tables and extends private.report_subject_ok().
 --
+-- Retention (Walter approved 2026-11-28): 12 months after a report is closed (actioned or
+-- dismissed), its note (free text that may hold personal details) is cleared. The kind, reason, status
+-- and times stay, for the record of what was done. public.svc_content_reports_retention() does it; the
+-- hourly media-sweep Edge Function calls it. Open reports are never cleared.
+-- FOR LEGAL: no privacy page text mentions reports yet. The privacy notice should say that a report's
+-- note is kept for 12 months after the report is closed, then deleted, and that the person reported is
+-- not told who reported.
+--
 -- Undo (only before real reports exist; dropping the table deletes them):
---   drop function public.admin_resolve_report(uuid, text), public.admin_reports(text, int),
+--   drop function public.svc_content_reports_retention(),
+--     public.admin_resolve_report(uuid, text), public.admin_reports(text, int),
 --     public.report_content(text, uuid, text, text), private.report_subject_ok(text, uuid);
 --   drop table public.content_reports;
 
@@ -220,3 +229,28 @@ revoke all on function public.admin_reports(text, int) from public, anon;
 revoke all on function public.admin_resolve_report(uuid, text) from public, anon;
 grant execute on function public.admin_reports(text, int) to authenticated;
 grant execute on function public.admin_resolve_report(uuid, text) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 5. Retention: notes of reports closed more than 12 months ago are cleared (service role only)
+-- ---------------------------------------------------------------------------
+create or replace function public.svc_content_reports_retention()
+returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count int;
+begin
+  update public.content_reports r
+  set note = null
+  where r.status in ('actioned', 'dismissed')
+    and r.handled_at < now() - interval '12 months'
+    and r.note is not null;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.svc_content_reports_retention() from public, anon, authenticated;
+grant execute on function public.svc_content_reports_retention() to service_role;

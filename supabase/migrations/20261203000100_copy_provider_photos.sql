@@ -53,8 +53,11 @@
 --      "Remove" delete the original right away; the hourly media sweep deletes any blocked original still
 --      in `avatars` (svc_media_sweep_list, reason 'blocked'). A blocked object can never be added again
 --      or copied again.
---      TODO (waits for Walter): the original of a copied photo that is still LIVE stays in `avatars`
---      (the owner's old upload). Deleting those is a separate decision.
+--      Copied originals (Walter approved 2026-11-28): the original of a copied photo that is still live
+--      is deleted from `avatars` by the same hourly sweep (reason 'copied_original') 7 days after the
+--      copy (copied_at), so browser and CDN caches of the old link have run out. Never while any business
+--      still links to that object (photos or the main photo, photo_url; QA N5 keeps photo_url on copy),
+--      so a main photo that is also a copied photo stays until the owner changes the main photo.
 --   4. Owners (not admins, not the service) may only add links to their own existing `avatars` object,
 --      at this project's address, in the form the website and app write; no link to a blocked object may
 --      stay (guard on providers.photos and photo_url, L1, N1, N2).
@@ -154,6 +157,8 @@ create table private.provider_photo_copies (
                                 'thumb_too_big', 'too_many', 'owner_gone', 'write_failed', 'blocked')),
   tries int not null default 0 check (tries between 0 and 10),
   claimed_until timestamptz,
+  -- When the photo was copied; its `avatars` original is deleted 7 days later (see 3).
+  copied_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint provider_photo_copies_reason check ((state = 'skipped') = (reason is not null))
@@ -421,7 +426,7 @@ revoke all on function public.my_media_original(uuid) from public, anon;
 grant execute on function public.my_media_original(uuid) to authenticated;
 
 -- The hourly media sweep also deletes blocked originals still in `avatars` (N3: a failed delete is
--- tried again every hour). Same as 20261126000100 plus the 'blocked' part.
+-- tried again every hour). Same as 20261126000100 plus the 'blocked' and 'copied_original' parts.
 create or replace function public.svc_media_sweep_list(p_limit int default 500)
 returns table (bucket_id text, name text, reason text)
 language sql
@@ -462,6 +467,17 @@ as $$
     from storage.objects o
     join private.blocked_avatar_objects b on b.name = o.name
     where o.bucket_id = 'avatars'
+    union all
+    -- Originals of copied photos, 7 days after the copy, once no business links to them (Walter 2026-11-28).
+    select o.bucket_id, o.name, 'copied_original'
+    from storage.objects o
+    join private.provider_photo_copies c on c.object_name = o.name and c.state = 'copied'
+    where o.bucket_id = 'avatars'
+      and c.copied_at < now() - interval '7 days'
+      and not exists (
+        select 1 from public.providers p
+        cross join lateral unnest(array_remove(coalesce(p.photos, '{}') || array[p.photo_url], null)) as u(url)
+        where private.avatars_object_name(u.url, null) = c.object_name)
   )
   select h.bucket_id, h.name, min(h.reason) from hits h group by h.bucket_id, h.name
   order by 1, 2
@@ -599,7 +615,7 @@ begin
   values (p_media_id, v_owner, 'provider', c.provider_id, 'gallery', v_path, v_thumb, v_mime, v_main.size, p_width, p_height,
           not v_has_main, 'live', 'import-provider-photos-2026-12', now(), now());
   update private.provider_photo_copies x
-  set state = 'copied', media_id = p_media_id, reason = null, claimed_until = null, updated_at = now()
+  set state = 'copied', media_id = p_media_id, reason = null, claimed_until = null, copied_at = now(), updated_at = now()
   where x.id = p_copy_id;
   -- `media` is now the only gallery source for this photo. The main photo stays (N5).
   perform private.provider_photo_unlink(c.provider_id, c.object_name, false);
