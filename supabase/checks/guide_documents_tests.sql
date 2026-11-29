@@ -295,6 +295,14 @@ insert into public.person_document_checks (user_id, provider_id, kind, document_
   ('59a00000-0000-4000-8000-00000000000a', null, 'passport', null, 'passport_page', current_date + 300),
   ('59a00000-0000-4000-8000-00000000000a', '59f2000a-0000-4000-8000-00000000000a', 'business_licence', '59e00000-0000-4000-8000-000000000024', null, current_date + 300);
 
+-- person_checks_method is null-safe now (fix of 20261122000000 in section 9 of the migration).
+select pg_temp.expect_error($q$insert into public.person_document_checks (user_id, kind, method)
+  values ('59b00000-0000-4000-8000-00000000000b', 'identity', null)$q$, 'identity check without the nida_card method');
+select pg_temp.expect_error($q$insert into public.person_document_checks (user_id, kind, method, valid_until)
+  values ('59b00000-0000-4000-8000-00000000000b', 'passport', null, current_date + 300)$q$, 'passport check without the passport_page method');
+select pg_temp.expect_error($q$insert into public.person_document_checks (user_id, kind, method, valid_until)
+  values ('59b00000-0000-4000-8000-00000000000b', 'first_aid', 'nida_card', current_date + 300)$q$, 'a method on a kind that has none');
+
 -- 3. What the public sees -------------------------------------------------------
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;

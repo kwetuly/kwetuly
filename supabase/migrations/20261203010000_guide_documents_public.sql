@@ -46,6 +46,18 @@
 --   8. A copied row (copied_from = 'guide_private') that is withdrawn, rejected or expired, or whose
 --      file is removed, clears the matching old guide_private path, so no old screen points at a file
 --      the sweep deletes (security review M2).
+--   9. Fix of a bug from 20261122000000 found by the test run: person_checks_method used
+--      `kind = 'identity' and method = 'nida_card'`, which is NULL (so the CHECK passes) when method
+--      is NULL, so an identity or passport check could be recorded without its method. Re-made
+--      null-safe. Added NOT VALID, so rows already there are not re-checked when this runs; new and
+--      changed rows are. Before VALIDATE, look for old rows that break it (read only):
+--        select id, kind from public.person_document_checks
+--        where (kind = 'identity' and method is distinct from 'nida_card')
+--           or (kind = 'passport' and method is distinct from 'passport_page');
+--      With none: alter table public.person_document_checks validate constraint person_checks_method;
+--
+-- NULL rule used throughout (test run, 2026-11-29): a CHECK passes when its expression is NULL, so
+-- every comparison with a nullable column in a CHECK uses `is [not] distinct from` or coalesce.
 --
 -- Retention: driving_classes stay on the person_documents row after its file is removed (like the
 -- other review fields); they are deleted with the row when the account is deleted. For legal (H3).
@@ -63,6 +75,8 @@
 --   alter table public.person_documents drop constraint person_documents_path_shape, add constraint
 --     person_documents_path_shape check (path ~ ('^' || user_id::text || '/' || id::text || '\.(jpg|jpeg|png|webp|pdf)$'));
 --     (fails while copied rows exist: undo the copy script first)
+--   alter table public.person_document_checks drop constraint person_checks_method, add constraint
+--     person_checks_method check (... the expression in 20261122000000 ...);
 --   drop trigger guides_guard_check_sync on public.guides;
 --   drop function private.guard_guide_check_sync();
 --   alter table public.guides drop column licence_valid_until;
@@ -98,8 +112,17 @@ alter table public.person_documents drop constraint person_documents_path_shape;
 alter table public.person_documents
   add constraint person_documents_path_shape check (
     path ~ ('^' || user_id::text || '/' || id::text || '\.(jpg|jpeg|png|webp|pdf)$')
-    or (copied_from = 'guide_private'
+    -- Null-safe: with copied_from NULL this part is false, never NULL (a NULL would pass the CHECK).
+    or (copied_from is not distinct from 'guide_private'
         and path ~ ('^' || user_id::text || '/guide-(id|licence|first-aid)-[0-9]{10,16}\.(jpg|jpeg|png|webp|pdf)$')));
+
+-- 9. person_checks_method, null-safe (see the header). NOT VALID: existing rows are not re-checked.
+alter table public.person_document_checks drop constraint person_checks_method;
+alter table public.person_document_checks
+  add constraint person_checks_method check (
+    (kind = 'identity' and method is not distinct from 'nida_card')
+    or (kind = 'passport' and method is not distinct from 'passport_page')
+    or (kind not in ('identity', 'passport') and method is null)) not valid;
 
 comment on column public.person_documents.driving_classes is
   'Driving licence classes read by a Kwetuly admin (admin_set_driving_classes). Never public; never set by the owner.';
