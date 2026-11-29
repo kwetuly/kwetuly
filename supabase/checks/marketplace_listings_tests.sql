@@ -381,10 +381,21 @@ select pg_temp.check((select bool_and(status = 'pending' and not is_sample) from
                      'unticking Sample sends approved items back to pending');
 select pg_temp.check((select publish_ok_at is null from public.media where id = 'f0f0f0f0-0000-4000-8000-000000000001'),
                      'unticking Sample clears the publish marks');
+-- Going the other way (real to sample) only labels: an approved item stays approved.
+update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
+update public.providers set is_sample = true where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+select pg_temp.check((select status = 'approved' and is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
+                     'ticking Sample keeps an approved item approved');
+-- An owner who is not an admin cannot untick their own Sample box: nothing changes, items stay approved.
+select set_config('request.jwt.claims', '{"sub":"d1d1d1d1-0000-4000-8000-0000000000d1","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
 update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
-select pg_temp.check((select status = 'pending' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
-                     'a real business stays as it is when nothing changes');
--- Back to the state the later sections expect.
+reset role;
+select pg_temp.check((select is_sample from public.providers where id = 'a0a0a0a0-0000-4000-8000-0000000000a1')
+                     and (select status = 'approved' and is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
+                     'owner cannot untick Sample; items stay approved');
+-- Back to the state the later sections expect (a real business, c01 approved).
+update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
 update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
 delete from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000006';
 
@@ -448,7 +459,13 @@ set local role authenticated;
 update public.listings set is_sample = false, title = 'MK test sleeping bag, warm' where id = 'c0c0c0c0-0000-4000-8000-000000000002';
 reset role;
 select pg_temp.check((select is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000002'), 'seller cannot remove the sample label');
+-- Unticking a guide's Sample keeps the guide's approved items approved (the review rule is for businesses).
+update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000002';
 update public.guides set is_sample = false where id = 'b0b0b0b0-0000-4000-8000-0000000000b2';
+select pg_temp.check((select status = 'approved' and not is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000002'),
+                     'unticking a guide''s Sample keeps approved items approved');
+-- Back to pending: section 6 reviews c02.
+update public.listings set status = 'pending' where id = 'c0c0c0c0-0000-4000-8000-000000000002';
 
 -- 6. Product photos and approval of what the admin saw ------------------------------------------------------
 select set_config('request.jwt.claims', '{"sub":"d2d2d2d2-0000-4000-8000-0000000000d2","role":"authenticated","aal":"aal1"}', true);

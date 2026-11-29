@@ -52,7 +52,8 @@
 --   private.media_published_problem(uuid), public.admin_listing_queue(int, uuid),
 --   public.admin_review_listing(uuid, text, text, timestamptz, uuid[]), public.admin_publish_product_media(uuid).
 --   Without this file the first one has no guards: undo the first file too, or apply this one again.
---   private.listing_sample_follow() goes back to the first file's version (section F).
+--   re-create private.listing_sample_follow() from the first file, section 4. Items already sent back to
+--   pending stay pending; approve them again with admin_review_listing.
 --   private.media_sweep_hits() goes back to the first file's version (section E: then S6's 'blocked' rows
 --   drop out of the sweep).
 
