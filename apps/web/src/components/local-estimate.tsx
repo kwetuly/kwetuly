@@ -5,6 +5,7 @@ import { Info } from 'lucide-react';
 import {
   LOCALE_TAGS,
   RATE_CURRENCIES,
+  currencyLabel,
   estimateSourceText,
   fillText,
   localEstimate,
@@ -89,8 +90,8 @@ export function LocalEstimate({ amount, currency, locale, className = '' }: { am
   const estimate = rates ? localEstimate(amount, currency, to, rates) : null;
   if (!estimate) return null;
 
-  // Below 10 units the estimate keeps one decimal.
-  const figure = new Intl.NumberFormat(tagFor(locale), { maximumFractionDigits: estimate.amount < 10 ? 1 : 0 }).format(estimate.amount);
+  // One decimal only where localEstimate kept one (below 10 units, never for JPY and similar).
+  const figure = new Intl.NumberFormat(tagFor(locale), { maximumFractionDigits: Number.isInteger(estimate.amount) ? 0 : 1 }).format(estimate.amount);
   const sourceLine = estimateSourceText(estimate, t, (d) => formatDate(d, locale));
 
   return (
@@ -125,21 +126,7 @@ export function CurrencyPicker({ locale, tone = 'light' }: { locale: string; ton
   const id = useId();
   const current = useCurrency();
   const value = !current || current === 'USD' ? 'TZS' : current;
-  let names: Intl.DisplayNames | null = null;
-  try {
-    names = new Intl.DisplayNames([tagFor(locale)], { type: 'currency' });
-  } catch {
-    names = null;
-  }
-  const options = RATE_CURRENCIES.filter((c) => c !== 'USD').map((code) => {
-    let name: string | undefined;
-    try {
-      name = names?.of(code);
-    } catch {
-      name = undefined;
-    }
-    return { code, label: name && name !== code ? `${code}, ${name}` : code };
-  });
+  const options = RATE_CURRENCIES.filter((c) => c !== 'USD').map((code) => ({ code, label: currencyLabel(code, tagFor(locale)) }));
   return (
     <span className="flex flex-wrap items-center gap-2">
       <label htmlFor={id} className={`font-semibold ${tone === 'dark' ? 'text-white' : 'text-charcoal'}`}>{t.showPricesIn}</label>

@@ -1,7 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import type { CurrentRate } from './currencies';
 import { ratesText } from './dictionaries/rates';
-import { estimateSourceText, localEstimate, normalizeRateInput, parseRateRows } from './local-estimate';
+import { CURRENCY_NAMES_EN, currencyLabel, estimateSourceText, isThousandsComma, localEstimate, normalizeRateInput, parseRateRows } from './local-estimate';
+import { RATE_CURRENCIES } from './currencies';
+
+describe('currencyLabel', () => {
+  it('has an English name for every allowed currency', () => {
+    for (const code of RATE_CURRENCIES) expect(CURRENCY_NAMES_EN[code].length).toBeGreaterThan(2);
+  });
+
+  it('falls back to the English name when Intl.DisplayNames is missing', () => {
+    const real = Intl.DisplayNames;
+    try {
+      (Intl as { DisplayNames?: unknown }).DisplayNames = undefined;
+      expect(currencyLabel('EUR', 'de')).toBe('EUR, Euro');
+      expect(currencyLabel('XXX', 'de')).toBe('XXX');
+    } finally {
+      (Intl as { DisplayNames?: unknown }).DisplayNames = real;
+    }
+    expect(currencyLabel('JPY', 'en')).toMatch(/^JPY, /);
+  });
+});
 
 // Round test values only, not real rates.
 const ROWS: CurrentRate[] = [
@@ -18,6 +37,12 @@ describe('localEstimate', () => {
     const fromUsd = localEstimate(60, 'USD', 'EUR', ROWS);
     expect(fromUsd?.amount).toBe(50);
     expect(fromUsd?.usd).toEqual({ source: 'bot', sourceName: null, rateDate: '2026-11-25' });
+  });
+
+  it('never shows decimals for currencies with large numbers (JPY and similar)', () => {
+    const jpy: CurrentRate[] = [...ROWS, { currency: 'JPY', tzs_per_unit: 20, source: 'bot', source_name: 'Bank of Tanzania', source_url: null, rate_date: '2026-11-27' }];
+    expect(localEstimate(110, 'TZS', 'JPY', jpy)?.amount).toBe(6);
+    expect(Number.isInteger(localEstimate(130, 'TZS', 'JPY', jpy)?.amount)).toBe(true);
   });
 
   it('keeps one decimal below 10 units', () => {
@@ -57,7 +82,7 @@ describe('estimateSourceText', () => {
       'Estimate from a National Bank of Poland rate of 2026-11-26, entered by Kwetuly. You pay in TZS or USD.',
     );
     expect(estimateSourceText(localEstimate(24, 'USD', 'PLN', ROWS)!, t, iso)).toBe(
-      'Estimate from two rates: National Bank of Poland (entered by Kwetuly) for PLN and Bank of Tanzania for USD; the older is of 2026-11-25. You pay in TZS or USD.',
+      'Estimate from two rates: National Bank of Poland (entered by Kwetuly) for PLN and Bank of Tanzania for USD; the older one is from 2026-11-25. You pay in TZS or USD.',
     );
   });
 
@@ -79,6 +104,19 @@ describe('normalizeRateInput', () => {
     expect(normalizeRateInput('1,234.5')).toBeNull();
     expect(normalizeRateInput('2.932,59')).toBeNull();
     expect(normalizeRateInput('1,234,567')).toBeNull();
+  });
+
+  it('refuses a comma with exactly 3 digits after it (maybe a thousands separator)', () => {
+    expect(normalizeRateInput('2,550')).toBeNull();
+    expect(normalizeRateInput('8,012')).toBeNull();
+    expect(isThousandsComma('2,550')).toBe(true);
+    expect(isThousandsComma('8,012')).toBe(true);
+    expect(isThousandsComma('2932,59')).toBe(false);
+    expect(isThousandsComma('2550')).toBe(false);
+    // 1, 2 or 4 to 6 digits after the comma are still read as decimals.
+    expect(normalizeRateInput('16,8')).toBe('16.8');
+    expect(normalizeRateInput('16,8142')).toBe('16.8142');
+    expect(normalizeRateInput('0,620700')).toBe('0.620700');
     expect(normalizeRateInput('0')).toBeNull();
     expect(normalizeRateInput('-5')).toBeNull();
     expect(normalizeRateInput('1.1234567')).toBeNull();

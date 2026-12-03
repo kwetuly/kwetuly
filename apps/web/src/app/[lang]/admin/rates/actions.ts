@@ -2,7 +2,7 @@
 
 import { updateTag } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { isRateCurrency, normalizeRateInput } from '@kwetuly/shared';
+import { isRateCurrency, isThousandsComma, normalizeRateInput } from '@kwetuly/shared';
 import { defaultLocale, hasLocale } from '@/i18n/config';
 import { getCurrentUser, isAdminSession } from '@/lib/auth';
 import { RATES_CACHE_TAG } from '@/lib/rates';
@@ -138,7 +138,7 @@ export async function setRateOverride(_prev: OverrideState, formData: FormData):
   };
   const fail = (c: string): OverrideState => ({ status: 'error', code: c, values });
   if (!isRateCurrency(values.currency)) return fail('currency');
-  if (rate === null) return fail('rate');
+  if (rate === null) return fail(isThousandsComma(typedRate) ? 'thousands' : 'rate');
   if (values.source_name.length < 2 || values.source_name.length > 120) return fail('source_name');
   if (values.source_url && (!/^https:\/\/\S+$/.test(values.source_url) || values.source_url.length > 500)) return fail('source_url');
   if (!DATE.test(values.rate_date)) return fail('rate_date');

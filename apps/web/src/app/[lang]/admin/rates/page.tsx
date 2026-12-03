@@ -96,7 +96,7 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
   const table = () => supabase.from('exchange_rates').select(RATE_COLUMNS);
   const [overrideRes, suspectRes, botRes, current, log, actions, switchOn] = await Promise.all([
     table().eq('source', 'admin').eq('status', 'active').order('created_at', { ascending: false }).limit(100),
-    table().eq('source', 'bot').eq('status', 'suspect').order('rate_date', { ascending: false }).order('created_at', { ascending: false }).limit(SUSPECT_LIMIT),
+    supabase.from('exchange_rates').select(RATE_COLUMNS, { count: 'exact' }).eq('source', 'bot').eq('status', 'suspect').order('rate_date', { ascending: false }).order('created_at', { ascending: false }).limit(SUSPECT_LIMIT),
     // Recent Bank of Tanzania rows for the "newest row" columns: at most one row per currency per day.
     table().eq('source', 'bot').gte('rate_date', addDays(today, -BOT_DAYS)).order('rate_date', { ascending: false }).order('created_at', { ascending: false }).limit(1000),
     supabase.rpc('current_rates'),
@@ -117,6 +117,7 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
 
   const overrides = (overrideRes.data ?? []) as RateRow[];
   const suspects = (suspectRes.data ?? []) as RateRow[];
+  const suspectTotal = Math.max(suspectRes.count ?? 0, suspects.length);
   const recentBot = (botRes.data ?? []) as RateRow[];
   const fetches = (log.data ?? []) as FetchRow[];
   const actionRows = (actions.data ?? []) as ActionRow[];
@@ -248,6 +249,9 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
         {suspects.length === 0 ? (
           <p className="card text-muted">{T.suspectNone}</p>
         ) : (
+          <p className="text-sm font-semibold">{fillText(T.suspectCount, { count: suspectTotal })}</p>
+        )}
+        {suspects.length > 0 && (
           <ul className="space-y-3">
             {suspects.map((s) => {
               const prev = previous.get(s.id);
@@ -275,6 +279,11 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
               );
             })}
           </ul>
+        )}
+        {suspectTotal > suspects.length && (
+          <p role="status" className="rounded-[5px] bg-sand p-3 text-sm font-semibold">
+            {fillText(T.suspectMore, { count: suspectTotal - suspects.length })}
+          </p>
         )}
       </section>
 

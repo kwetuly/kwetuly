@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { LOCALE_TAGS, RATE_CURRENCIES, estimateSourceText, fillText, localEstimate, ratesText, type DisplayCurrency, type PriceCurrency } from '@kwetuly/shared';
+import { LOCALE_TAGS, RATE_CURRENCIES, currencyLabel, estimateSourceText, fillText, localEstimate, ratesText, type DisplayCurrency, type PriceCurrency } from '@kwetuly/shared';
 import { Glyph, type GlyphName } from '@/components/glyph';
 import { Chip, ChipRow } from '@/components/ui';
 import { useFeatureOn } from '@/lib/features';
@@ -39,8 +39,8 @@ export function LocalEstimate({ amount, currency }: { amount: number; currency: 
   const tag = LOCALE_TAGS[locale] ?? 'en';
   let figure: string;
   try {
-    // Below 10 units the estimate keeps one decimal.
-    figure = new Intl.NumberFormat(tag, { maximumFractionDigits: estimate.amount < 10 ? 1 : 0 }).format(estimate.amount);
+    // One decimal only where localEstimate kept one (below 10 units, never for JPY and similar).
+    figure = new Intl.NumberFormat(tag, { maximumFractionDigits: Number.isInteger(estimate.amount) ? 0 : 1 }).format(estimate.amount);
   } catch {
     figure = String(estimate.amount);
   }
@@ -71,23 +71,6 @@ export function LocalEstimate({ amount, currency }: { amount: number; currency: 
   );
 }
 
-/** Currency names from the phone (Intl.DisplayNames); the code alone where the phone has none. */
-function currencyNamer(tag: string): (code: string) => string {
-  try {
-    const names = new Intl.DisplayNames([tag], { type: 'currency' });
-    return (code) => {
-      try {
-        const name = names.of(code);
-        return name && name !== code ? `${code}, ${name}` : code;
-      } catch {
-        return code;
-      }
-    };
-  } catch {
-    return (code) => code;
-  }
-}
-
 /**
  * "Show prices in" for the account screen: every estimate in the app follows it. "TZS and USD only"
  * turns estimates off and can be changed back here at any time. `label` false when a section title
@@ -99,11 +82,14 @@ export function CurrencyPicker({ label = true }: { label?: boolean }) {
   const t = ratesText(locale);
   const current = useDisplayCurrency();
   const value: DisplayCurrency = !current || current === 'USD' ? 'TZS' : current;
-  const name = currencyNamer(LOCALE_TAGS[locale] ?? 'en');
+  // Names from the phone (Intl.DisplayNames), else the built-in English names, else the code.
+  const tag = LOCALE_TAGS[locale] ?? 'en';
   const options: { code: DisplayCurrency; label: string }[] = [
     { code: 'TZS', label: t.onlyTzsUsd },
-    ...RATE_CURRENCIES.filter((c) => c !== 'USD').map((c) => ({ code: c, label: name(c) })),
+    ...RATE_CURRENCIES.filter((c) => c !== 'USD').map((c) => ({ code: c, label: currencyLabel(c, tag) })),
   ];
+  // The chosen chip may be scrolled out of sight, so say which one it is.
+  const now = fillText(t.nowShowing, { currency: value === 'TZS' ? t.onlyTzsUsd : currencyLabel(value, tag) });
   return (
     <View style={{ gap: space.xs }}>
       {label ? (
@@ -111,6 +97,9 @@ export function CurrencyPicker({ label = true }: { label?: boolean }) {
           {t.showPricesIn}
         </Text>
       ) : null}
+      <Text maxFontSizeMultiplier={maxFontScale} style={type.meta}>
+        {now}
+      </Text>
       <ChipRow bleed>
         {options.map((o) => (
           <Chip key={o.code} label={o.label} active={value === o.code} onPress={() => setDisplayCurrency(o.code)} />

@@ -41,7 +41,15 @@ export function OverrideForm({
   const values = state.status === 'idle' ? EMPTY : state.values;
   // A new key after every answer refills the fields from the values the server got back.
   const formKey = state.status === 'idle' ? 'idle' : `${state.status}-${JSON.stringify(values)}-${state.status === 'error' ? state.code : state.reason}`;
-  const errorText = state.status === 'error' ? (Object.hasOwn(T.errorText, state.code) ? T.errorText[state.code] : T.errorText.failed) : '';
+  const errorText =
+    state.status !== 'error'
+      ? ''
+      : state.code === 'thousands'
+        ? // "2,550" -> "Please type 2550 or 2550.00": the digits as typed, never a guessed value.
+          fillText(T.errorText.thousands, { whole: state.values.rate.replace(/\D/g, '') })
+        : Object.hasOwn(T.errorText, state.code)
+          ? T.errorText[state.code]
+          : T.errorText.failed;
 
   return (
     <div className="space-y-4">

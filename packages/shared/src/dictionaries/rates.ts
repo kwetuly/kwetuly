@@ -26,6 +26,8 @@ export type RatesText = {
   showPricesIn: string;
   /** The picker option that turns estimates off (prices in TZS and USD only). */
   onlyTzsUsd: string;
+  /** App picker title line: which currency is chosen now. {currency}. */
+  nowShowing: string;
 };
 
 const en: RatesText = {
@@ -33,13 +35,14 @@ const en: RatesText = {
   fromBot: 'Estimate from Bank of Tanzania rates of {date}. You pay in TZS or USD.',
   fromOverride: 'Estimate from a {source} rate of {date}, entered by Kwetuly. You pay in TZS or USD.',
   fromKwetuly: 'Estimate from a rate set by Kwetuly on {date}. You pay in TZS or USD.',
-  fromTwo: 'Estimate from two rates: {first} for {currency} and {second} for USD; the older is of {date}. You pay in TZS or USD.',
+  fromTwo: 'Estimate from two rates: {first} for {currency} and {second} for USD; the older one is from {date}. You pay in TZS or USD.',
   bankName: 'Bank of Tanzania',
   enteredBy: '{source} (entered by Kwetuly)',
   kwetulyRate: 'a rate set by Kwetuly',
   details: 'About this estimate',
   showPricesIn: 'Show prices in',
   onlyTzsUsd: 'TZS and USD only',
+  nowShowing: 'Now: {currency}',
 };
 
 const sw: RatesText = {
@@ -54,6 +57,7 @@ const sw: RatesText = {
   details: 'Kuhusu makadirio haya',
   showPricesIn: 'Onyesha bei kwa',
   onlyTzsUsd: 'TZS na USD pekee',
+  nowShowing: 'Sasa: {currency}',
 };
 
 const fr: RatesText = {
@@ -68,6 +72,7 @@ const fr: RatesText = {
   details: 'À propos de cette estimation',
   showPricesIn: 'Afficher les prix en',
   onlyTzsUsd: 'TZS et USD uniquement',
+  nowShowing: 'Actuellement : {currency}',
 };
 
 const it: RatesText = {
@@ -82,6 +87,7 @@ const it: RatesText = {
   details: 'Informazioni su questa stima',
   showPricesIn: 'Mostra i prezzi in',
   onlyTzsUsd: 'Solo TZS e USD',
+  nowShowing: 'Ora: {currency}',
 };
 
 const de: RatesText = {
@@ -96,6 +102,7 @@ const de: RatesText = {
   details: 'Über diese Schätzung',
   showPricesIn: 'Preise anzeigen in',
   onlyTzsUsd: 'Nur TZS und USD',
+  nowShowing: 'Jetzt: {currency}',
 };
 
 const pl: RatesText = {
@@ -110,6 +117,7 @@ const pl: RatesText = {
   details: 'O tym szacunku',
   showPricesIn: 'Pokaż ceny w',
   onlyTzsUsd: 'Tylko TZS i USD',
+  nowShowing: 'Teraz: {currency}',
 };
 
 const zh: RatesText = {
@@ -124,6 +132,7 @@ const zh: RatesText = {
   details: '关于此估算',
   showPricesIn: '价格显示为',
   onlyTzsUsd: '仅显示 TZS 和 USD',
+  nowShowing: '当前：{currency}',
 };
 
 export const RATES_TEXT: Record<Locale, RatesText> = { en, sw, fr, it, de, pl, zh };
@@ -173,8 +182,10 @@ export const RATES_ADMIN_TEXT = {
     '"Ignore": visitors then see the previous rate if it is at most 7 days old, otherwise no estimate. Later fetches compare with the last rate that is in use.',
   suspectNone: 'Nothing to check.',
   suspectRow: '{currency}: mean {mean} on {date} (buying {buying}, selling {selling})',
-  previousRate: 'Last rate in use before it: {rate} on {date}',
-  noPrevious: 'No earlier rate in use.',
+  previousRate: 'Last accepted rate before it: {rate} on {date}',
+  noPrevious: 'No earlier accepted rate.',
+  suspectMore: 'And {count} more. Please handle these first, then reload the page to see the rest.',
+  suspectCount: '{count} rates to check.',
   useAnyway: 'Use anyway',
   ignore: 'Ignore',
   openBot: 'Bank of Tanzania page',
@@ -257,6 +268,7 @@ export const RATES_ADMIN_TEXT = {
     not_found: 'This rate was not found or has already changed. Reload the page.',
     confirm: 'Please tick the box to confirm first.',
     currency: 'Please choose a currency from the list.',
+    thousands: 'Please type {whole} or {whole}.00',
     rate: 'TZS per 1 unit must be a positive number with at most one decimal separator (a dot or a comma).',
     source_name: 'The source name is required (2 to 120 characters).',
     source_url: 'The source link must start with https://.',
