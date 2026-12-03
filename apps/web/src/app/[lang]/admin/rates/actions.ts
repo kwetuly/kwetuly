@@ -2,7 +2,7 @@
 
 import { updateTag } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { isRateCurrency } from '@kwetuly/shared';
+import { isRateCurrency, normalizeRateInput } from '@kwetuly/shared';
 import { defaultLocale, hasLocale } from '@/i18n/config';
 import { getCurrentUser, isAdminSession } from '@/lib/auth';
 import { RATES_CACHE_TAG } from '@/lib/rates';
@@ -14,8 +14,6 @@ import { createClient } from '@/lib/supabase/server';
 // value and logs every change. Display only: nothing here charges or pays anyone.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-// Digits and at most one dot; no commas, so "2932,59" can never be read as 293259.
-const RATE = /^\d{1,12}(\.\d{1,6})?$/;
 
 async function adminOnly(formData: FormData) {
   const value = String(formData.get('locale') ?? '');
@@ -126,9 +124,12 @@ const field = (formData: FormData, name: string, max: number) => String(formData
  */
 export async function setRateOverride(_prev: OverrideState, formData: FormData): Promise<OverrideState> {
   const back = await adminOnly(formData);
+  const typedRate = field(formData, 'rate', 30).replace(/\s/g, '');
+  // One comma is read as the decimal separator; the converted value is what is saved and shown back.
+  const rate = normalizeRateInput(typedRate);
   const values: OverrideValues = {
     currency: field(formData, 'currency', 3).toUpperCase(),
-    rate: field(formData, 'rate', 30).replace(/\s/g, ''),
+    rate: rate ?? typedRate,
     source_name: field(formData, 'source_name', 200),
     source_url: field(formData, 'source_url', 600),
     rate_date: field(formData, 'rate_date', 10),
@@ -137,7 +138,7 @@ export async function setRateOverride(_prev: OverrideState, formData: FormData):
   };
   const fail = (c: string): OverrideState => ({ status: 'error', code: c, values });
   if (!isRateCurrency(values.currency)) return fail('currency');
-  if (!RATE.test(values.rate) || !(Number(values.rate) > 0)) return fail('rate');
+  if (rate === null) return fail('rate');
   if (values.source_name.length < 2 || values.source_name.length > 120) return fail('source_name');
   if (values.source_url && (!/^https:\/\/\S+$/.test(values.source_url) || values.source_url.length > 500)) return fail('source_url');
   if (!DATE.test(values.rate_date)) return fail('rate_date');

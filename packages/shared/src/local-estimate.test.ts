@@ -1,22 +1,33 @@
 import { describe, expect, it } from 'vitest';
 import type { CurrentRate } from './currencies';
-import { localEstimate, parseRateRows } from './local-estimate';
+import { ratesText } from './dictionaries/rates';
+import { estimateSourceText, localEstimate, normalizeRateInput, parseRateRows } from './local-estimate';
 
 // Round test values only, not real rates.
 const ROWS: CurrentRate[] = [
-  { currency: 'USD', tzs_per_unit: 2500, source: 'bot', source_name: 'Bank of Tanzania', source_url: 'https://www.bot.go.tz/', rate_date: '2026-11-27' },
+  { currency: 'USD', tzs_per_unit: 2500, source: 'bot', source_name: 'Bank of Tanzania', source_url: 'https://www.bot.go.tz/', rate_date: '2026-11-25' },
   { currency: 'EUR', tzs_per_unit: '3000', source: 'bot', source_name: 'Bank of Tanzania', source_url: 'https://www.bot.go.tz/', rate_date: '2026-11-27' },
   { currency: 'PLN', tzs_per_unit: 600, source: 'admin', source_name: ' National Bank of Poland ', source_url: null, rate_date: '2026-11-26' },
 ];
+const t = ratesText('en');
+const iso = (d: string) => d;
 
 describe('localEstimate', () => {
   it('gives the amount with the source and date', () => {
-    expect(localEstimate(150_000, 'TZS', 'EUR', ROWS)).toEqual({ amount: 50, currency: 'EUR', source: 'bot', sourceName: null, rateDate: '2026-11-27' });
-    expect(localEstimate(60, 'USD', 'EUR', ROWS)?.amount).toBe(50);
+    expect(localEstimate(150_000, 'TZS', 'EUR', ROWS)).toEqual({ amount: 50, currency: 'EUR', source: 'bot', sourceName: null, rateDate: '2026-11-27', usd: null });
+    const fromUsd = localEstimate(60, 'USD', 'EUR', ROWS);
+    expect(fromUsd?.amount).toBe(50);
+    expect(fromUsd?.usd).toEqual({ source: 'bot', sourceName: null, rateDate: '2026-11-25' });
+  });
+
+  it('keeps one decimal below 10 units', () => {
+    expect(localEstimate(7_500, 'TZS', 'EUR', ROWS)?.amount).toBe(2.5);
+    expect(localEstimate(29_000, 'TZS', 'EUR', ROWS)?.amount).toBe(9.7);
+    expect(localEstimate(31_000, 'TZS', 'EUR', ROWS)?.amount).toBe(10);
   });
 
   it('uses an override with its source name', () => {
-    expect(localEstimate(60_000, 'TZS', 'PLN', ROWS)).toEqual({ amount: 100, currency: 'PLN', source: 'admin', sourceName: 'National Bank of Poland', rateDate: '2026-11-26' });
+    expect(localEstimate(60_000, 'TZS', 'PLN', ROWS)).toEqual({ amount: 100, currency: 'PLN', source: 'admin', sourceName: 'National Bank of Poland', rateDate: '2026-11-26', usd: null });
   });
 
   it('never shows PLN from anything but an override', () => {
@@ -32,6 +43,46 @@ describe('localEstimate', () => {
     expect(localEstimate(150_000, 'TZS', 'EUR', [])).toBeNull();
     expect(localEstimate(60, 'USD', 'EUR', ROWS.filter((r) => r.currency !== 'USD'))).toBeNull();
     expect(localEstimate(0, 'TZS', 'EUR', ROWS)).toBeNull();
+  });
+});
+
+describe('estimateSourceText', () => {
+  it('names the Bank of Tanzania, with the older date for a USD price', () => {
+    expect(estimateSourceText(localEstimate(150_000, 'TZS', 'EUR', ROWS)!, t, iso)).toBe('Estimate from Bank of Tanzania rates of 2026-11-27. You pay in TZS or USD.');
+    expect(estimateSourceText(localEstimate(60, 'USD', 'EUR', ROWS)!, t, iso)).toBe('Estimate from Bank of Tanzania rates of 2026-11-25. You pay in TZS or USD.');
+  });
+
+  it('names an override source, and both rates when two are used', () => {
+    expect(estimateSourceText(localEstimate(60_000, 'TZS', 'PLN', ROWS)!, t, iso)).toBe(
+      'Estimate from a National Bank of Poland rate of 2026-11-26, entered by Kwetuly. You pay in TZS or USD.',
+    );
+    expect(estimateSourceText(localEstimate(24, 'USD', 'PLN', ROWS)!, t, iso)).toBe(
+      'Estimate from two rates: National Bank of Poland (entered by Kwetuly) for PLN and Bank of Tanzania for USD; the older is of 2026-11-25. You pay in TZS or USD.',
+    );
+  });
+
+  it('falls back to "a rate set by Kwetuly" without a source name', () => {
+    const unnamed = ROWS.map((r) => (r.currency === 'PLN' ? { ...r, source_name: ' ' } : r));
+    expect(estimateSourceText(localEstimate(60_000, 'TZS', 'PLN', unnamed)!, t, iso)).toBe('Estimate from a rate set by Kwetuly on 2026-11-26. You pay in TZS or USD.');
+    expect(estimateSourceText(localEstimate(24, 'USD', 'PLN', unnamed)!, t, iso)).toContain('a rate set by Kwetuly for PLN');
+  });
+});
+
+describe('normalizeRateInput', () => {
+  it('reads one comma as the decimal separator', () => {
+    expect(normalizeRateInput('2932,59')).toBe('2932.59');
+    expect(normalizeRateInput(' 2932.5915 ')).toBe('2932.5915');
+    expect(normalizeRateInput('680')).toBe('680');
+  });
+
+  it('refuses more than one separator and other input', () => {
+    expect(normalizeRateInput('1,234.5')).toBeNull();
+    expect(normalizeRateInput('2.932,59')).toBeNull();
+    expect(normalizeRateInput('1,234,567')).toBeNull();
+    expect(normalizeRateInput('0')).toBeNull();
+    expect(normalizeRateInput('-5')).toBeNull();
+    expect(normalizeRateInput('1.1234567')).toBeNull();
+    expect(normalizeRateInput('')).toBeNull();
   });
 });
 

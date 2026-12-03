@@ -5,7 +5,7 @@ import { loadCurrentRates } from '@/lib/rates';
 
 // GET /api/rates: public.current_rates() as JSON, for the grey "about" estimate drawn in the browser
 // (components/local-estimate.tsx), so pages with prices stay cacheable (slice S49, design 12.3).
-// Cached for an hour (lib/rates.ts, tag 'rates'). Behind the local_prices switch here and in the
+// Cached for about 5 minutes (here and in lib/rates.ts, tag 'rates'). Behind the local_prices switch here and in the
 // database. A failed read answers 503 with no rows and is not cached, so the page shows no estimate.
 
 export async function GET() {
@@ -18,6 +18,6 @@ export async function GET() {
   }
   return Response.json(
     { rates },
-    { headers: { 'Cache-Control': 'public, max-age=300, s-maxage=3600, stale-while-revalidate=600' } },
+    { headers: { 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=60' } },
   );
 }

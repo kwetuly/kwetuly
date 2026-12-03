@@ -2,7 +2,7 @@
 
 import { useActionState } from 'react';
 import { useFormStatus } from 'react-dom';
-import { fillText, RATES_ADMIN_TEXT as T } from '@kwetuly/shared';
+import { fillText, normalizeRateInput, RATES_ADMIN_TEXT as T } from '@kwetuly/shared';
 import { setRateOverride, type OverrideState, type OverrideValues } from './actions';
 
 // "Set an override" with the second confirmation (slice S49). When the database answers needs_confirm,
@@ -62,6 +62,8 @@ export function OverrideForm({
               until: state.values.valid_until,
             })}
           </p>
+          <p className="text-sm break-all">{fillText(T.confirmLink, { link: state.values.source_url || T.none })}</p>
+          <p className="text-sm">{fillText(T.confirmNote, { note: state.values.note || T.none })}</p>
           <p className="text-sm text-muted">{T.confirmHint}</p>
           <form action={action}>
             <input type="hidden" name="locale" value={locale} />
@@ -91,7 +93,21 @@ export function OverrideForm({
         </label>
         <label className="text-sm">
           <span className="block font-semibold">{T.fieldRate}</span>
-          <input name="rate" required inputMode="decimal" autoComplete="off" pattern="\d{1,12}(\.\d{1,6})?" defaultValue={values.rate} aria-describedby="rate-hint" className={INPUT} />
+          <input
+            name="rate"
+            required
+            inputMode="decimal"
+            autoComplete="off"
+            pattern="\s*\d{1,12}([.,]\d{1,6})?\s*"
+            defaultValue={values.rate}
+            aria-describedby="rate-hint"
+            // Show the converted value at once: one comma becomes a dot; anything with two separators is left for the server to refuse.
+            onBlur={(e) => {
+              const converted = normalizeRateInput(e.currentTarget.value);
+              if (converted) e.currentTarget.value = converted;
+            }}
+            className={INPUT}
+          />
           <span id="rate-hint" className="mt-1 block text-muted">{T.fieldRateHint}</span>
         </label>
         <label className="text-sm">

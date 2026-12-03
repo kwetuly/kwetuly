@@ -46,6 +46,12 @@ type FetchRow = {
 };
 type ActionRow = { at: string; action: string; rate_id: string; currency: string };
 
+// The columns granted on public.exchange_rates (migration 20261203030000): never `*`.
+const RATE_COLUMNS = 'id, currency, tzs_per_unit, buying, selling, source, source_name, source_url, rate_date, valid_until, status, created_at';
+const SUSPECT_LIMIT = 50;
+// 25 days of Bank of Tanzania rows (at most one per currency per working day) stays under 1000 rows.
+const BOT_DAYS = 25;
+
 const rate = (v: number | string | null | undefined) => (v === null || v === undefined || v === '' ? '' : Number(v).toLocaleString('en-US', { maximumFractionDigits: 6 }));
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { timeZone: 'Africa/Dar_es_Salaam', dateStyle: 'medium', timeStyle: 'short' });
 const ownText = (table: Record<string, string>, key: string | string[] | undefined) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : '');
@@ -83,41 +89,68 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
   const ok = ownText(T.okText, params.ok);
   const error = ownText(T.errorText, params.e);
 
+  const today = tanzaniaToday();
   const supabase = await createClient();
-  const [rows, current, log, actions, switchOn] = await Promise.all([
-    supabase.rpc('admin_exchange_rates', { p_currency: null, p_limit: 1000 }),
+  // Explicit columns only (note and entered_by are not granted). Admins read every row (RLS policy
+  // "Admins read all rates"); each list has its own query, so none depends on the length of the history.
+  const table = () => supabase.from('exchange_rates').select(RATE_COLUMNS);
+  const [overrideRes, suspectRes, botRes, current, log, actions, switchOn] = await Promise.all([
+    table().eq('source', 'admin').eq('status', 'active').order('created_at', { ascending: false }).limit(100),
+    table().eq('source', 'bot').eq('status', 'suspect').order('rate_date', { ascending: false }).order('created_at', { ascending: false }).limit(SUSPECT_LIMIT),
+    // Recent Bank of Tanzania rows for the "newest row" columns: at most one row per currency per day.
+    table().eq('source', 'bot').gte('rate_date', addDays(today, -BOT_DAYS)).order('rate_date', { ascending: false }).order('created_at', { ascending: false }).limit(1000),
     supabase.rpc('current_rates'),
     supabase.rpc('admin_exchange_fetch_log', { p_limit: 20 }),
     supabase.rpc('admin_exchange_rate_actions', { p_limit: 50 }),
     featureOn('local_prices'),
   ]);
 
-  if (rows.error || log.error) {
-    const notApplied = isNotAppliedError(rows.error) || isNotAppliedError(log.error);
+  const firstError = overrideRes.error ?? suspectRes.error ?? botRes.error ?? log.error;
+  if (firstError) {
     return (
       <section role="alert" className="card mt-4 space-y-3">
-        <p>{notApplied ? T.notApplied : T.loadError}</p>
+        <p>{isNotAppliedError(firstError) ? T.notApplied : T.loadError}</p>
         <Link href={`/${locale}/admin/rates`} className="btn-outline">{T.tryAgain}</Link>
       </section>
     );
   }
 
-  const today = tanzaniaToday();
-  const all = (rows.data ?? []) as RateRow[];
-  const inUse = new Map<string, CurrentRate>(parseRateRows(current.data).map((r) => [r.currency, r]));
+  const overrides = (overrideRes.data ?? []) as RateRow[];
+  const suspects = (suspectRes.data ?? []) as RateRow[];
+  const recentBot = (botRes.data ?? []) as RateRow[];
   const fetches = (log.data ?? []) as FetchRow[];
   const actionRows = (actions.data ?? []) as ActionRow[];
-  const suspects = all.filter((r) => r.source === 'bot' && r.status === 'suspect');
-  // Rows come newest first (rate_date, then created_at).
-  const latestBot = (c: string) => all.find((r) => r.currency === c && r.source === 'bot');
-  const activeOverride = (c: string) => all.find((r) => r.currency === c && r.source === 'admin' && r.status === 'active');
-  const previousBot = (s: RateRow) => all.find((r) => r.currency === s.currency && r.source === 'bot' && r.status === 'active' && r.rate_date < s.rate_date);
+  // The last rate in use before each suspect row, one small query each (few suspects at a time).
+  const previous = new Map<string, RateRow>();
+  await Promise.all(
+    suspects.map(async (s) => {
+      const { data } = await table()
+        .eq('currency', s.currency).eq('source', 'bot').eq('status', 'active').lt('rate_date', s.rate_date)
+        .order('rate_date', { ascending: false }).limit(1);
+      const row = (data as RateRow[] | null)?.[0];
+      if (row) previous.set(s.id, row);
+    }),
+  );
+
+  const latestBot = (c: string) => recentBot.find((r) => r.currency === c);
+  const activeOverride = (c: string) => overrides.find((r) => r.currency === c);
+  // What current_rates() returns: an override valid today wins, else the newest active Bank of Tanzania
+  // rate at most 7 days old. Computed here when the switch is off (current_rates() is then empty) or
+  // when it could not be read, and labelled "Would use".
+  const live = switchOn && !current.error;
+  const inUse = new Map<string, CurrentRate>(live ? parseRateRows(current.data).map((r) => [r.currency, r]) : []);
+  const wouldUse = (c: string): RateRow | undefined => {
+    const o = activeOverride(c);
+    if (o && o.valid_until && o.valid_until >= today && o.rate_date <= today) return o;
+    return recentBot.find((r) => r.currency === c && r.status === 'active' && r.rate_date >= addDays(today, -7) && r.rate_date <= today);
+  };
 
   return (
     <div className="mt-4 space-y-10">
       {ok && <p role="status" className="rounded-[5px] bg-mint p-3 font-semibold text-forest">{ok}</p>}
       {error && <p role="alert" className="rounded-[5px] bg-red-50 p-3 font-semibold text-red-800">{error}</p>}
       <p className="text-sm text-muted">{T.intro}</p>
+      {switchOn && current.error && <p role="alert" className="rounded-[5px] bg-red-50 p-3 text-sm font-semibold text-red-800">{T.currentError}</p>}
       {!switchOn && (
         <p className="rounded-[5px] bg-sand p-3 text-sm">
           {T.switchOff}{' '}
@@ -139,7 +172,7 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
             </thead>
             <tbody>
               {RATE_CURRENCIES.map((c) => {
-                const used = inUse.get(c);
+                const used = live ? inUse.get(c) : wouldUse(c);
                 const bot = latestBot(c);
                 const override = activeOverride(c);
                 return (
@@ -148,7 +181,7 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
                     <td className="p-3">
                       {used ? (
                         <>
-                          <strong>{rate(used.tzs_per_unit)}</strong>
+                          <strong>{live ? rate(used.tzs_per_unit) : fillText(T.wouldUse, { rate: rate(used.tzs_per_unit) })}</strong>
                           <span className="block text-muted">
                             {used.source === 'admin'
                               ? fillText(T.inUseOverride, { date: used.rate_date, source: used.source_name ?? '' })
@@ -174,7 +207,11 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
                       {override ? (
                         <div className="space-y-2">
                           <span className="block">
-                            {fillText(T.overrideUntil, { rate: rate(override.tzs_per_unit), source: override.source_name, until: override.valid_until ?? '' })}
+                            {fillText(override.valid_until && override.valid_until < today ? T.overrideExpired : T.overrideUntil, {
+                              rate: rate(override.tzs_per_unit),
+                              source: override.source_name,
+                              until: override.valid_until ?? '',
+                            })}
                           </span>
                           <form action={endRateOverride} className="space-y-2">
                             <input type="hidden" name="locale" value={locale} />
@@ -204,12 +241,16 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
           {T.suspectIntro}{' '}
           <a href={BOT_RATES_URL} target="_blank" rel="noopener noreferrer" className="font-semibold text-forest underline">{T.openBot}</a>
         </p>
+        <ul className="list-disc space-y-1 pl-5 text-sm text-muted">
+          <li>{T.suspectUseHelp}</li>
+          <li>{T.suspectIgnoreHelp}</li>
+        </ul>
         {suspects.length === 0 ? (
           <p className="card text-muted">{T.suspectNone}</p>
         ) : (
           <ul className="space-y-3">
             {suspects.map((s) => {
-              const prev = previousBot(s);
+              const prev = previous.get(s.id);
               return (
                 <li key={s.id} className="card space-y-3">
                   <p className="font-semibold">
