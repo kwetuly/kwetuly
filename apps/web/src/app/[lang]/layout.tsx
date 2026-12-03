@@ -3,7 +3,8 @@ import { Plus_Jakarta_Sans } from 'next/font/google';
 import { Suspense } from 'react';
 import Link from 'next/link';
 import '../globals.css';
-import { MENU, menuFor } from '@kwetuly/shared';
+import { MENU, isFeatureOn, menuFor } from '@kwetuly/shared';
+import { CurrencyPicker } from '@/components/local-estimate';
 import { LOCALE_TAGS, locales, ogLocales } from '@/i18n/config';
 import { getDictionary, getLocale } from '@/i18n/dictionaries';
 import { AuthLinks, MenuAccount } from '@/components/auth-links';
@@ -136,6 +137,11 @@ export default async function RootLayout({ children }: LayoutProps<'/[lang]'>) {
                   <Link href={`/${locale}/data-deletion`} className="underline-offset-2 hover:text-white hover:underline">{t.legal.dataDeletion}</Link>
                 </li>
               </ul>
+              {isFeatureOn(features, 'local_prices') && (
+                <div className="text-sm sm:ml-auto">
+                  <CurrencyPicker locale={locale} tone="dark" />
+                </div>
+              )}
             </div>
           </div>
         </footer>

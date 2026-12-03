@@ -4,8 +4,10 @@ import { Stack, router, type Href } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { openExternal } from '@/lib/open-external';
 import { useQuery } from '@tanstack/react-query';
-import { CALL_TOPICS, LOCALES, LOCALE_NAMES, isReservableType, reservationInboxText, reservationText, reserveText, verificationText } from '@kwetuly/shared';
+import { CALL_TOPICS, LOCALES, LOCALE_NAMES, isReservableType, ratesText, reservationInboxText, reservationText, reserveText, verificationText } from '@kwetuly/shared';
 import { ConnectedSignIns } from '@/components/connected-sign-ins';
+import { CurrencyPicker } from '@/components/local-estimate';
+import { useFeatureOn } from '@/lib/features';
 import { SignInPrompt } from '@/components/sign-in-prompt';
 import { GLYPHS } from '@/components/glyph';
 import { Badge, Button, Card, Chip, IconSquare, ListGroup, ListRow, MetaItems, Muted, Section } from '@/components/ui';
@@ -22,6 +24,7 @@ import { brand, colors, layout, space } from '@/theme';
 
 export default function AccountScreen() {
   const { t, locale, setLocale } = useI18n();
+  const localPrices = useFeatureOn('local_prices');
   const { type, font } = useType();
   const { session } = useSession();
   const userId = session?.user.id;
@@ -197,6 +200,12 @@ export default function AccountScreen() {
           ))}
         </View>
       </Section>
+
+      {localPrices ? (
+        <Section title={ratesText(locale).showPricesIn}>
+          <CurrencyPicker label={false} />
+        </Section>
+      ) : null}
 
       <ListGroup>
         <ListRow icon={GLYPHS.photos} title={t.moments.title} onPress={() => router.push('/moments')} />
