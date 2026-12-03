@@ -243,6 +243,39 @@ select pg_temp.check((select public.report_content('photo', (select id from t_ph
                      're-report after close makes a new report');
 reset role;
 
+-- 7. Retention: note and reporter of reports closed over 12 months ago are cleared (Walter 2026-11-28, 2026-12-03)
+select pg_temp.check(not has_function_privilege('anon', 'public.svc_content_reports_retention()', 'execute')
+                     and not has_function_privilege('authenticated', 'public.svc_content_reports_retention()', 'execute')
+                     and has_function_privilege('service_role', 'public.svc_content_reports_retention()', 'execute'),
+                     'only the service clears report notes and reporters');
+insert into t_ids (k, id) values ('old_closed', gen_random_uuid()), ('young_closed', gen_random_uuid()), ('old_open', gen_random_uuid()),
+  ('old_no_note', gen_random_uuid());
+insert into public.content_reports (id, reporter_id, subject_kind, subject_id, reason, note, status, handled_at, created_at)
+values ((select id from t_ids where k = 'old_closed'), 'b2b2b2b2-0000-4000-8000-0000000000b2', 'profile', gen_random_uuid(), 'other',
+        'A made-up note.', 'actioned', now() - interval '13 months', now() - interval '14 months'),
+       ((select id from t_ids where k = 'young_closed'), 'b2b2b2b2-0000-4000-8000-0000000000b2', 'profile', gen_random_uuid(), 'other',
+        'A made-up note.', 'dismissed', now() - interval '11 months', now() - interval '14 months'),
+       ((select id from t_ids where k = 'old_open'), 'b2b2b2b2-0000-4000-8000-0000000000b2', 'profile', gen_random_uuid(), 'other',
+        'A made-up note.', 'open', null, now() - interval '14 months'),
+       ((select id from t_ids where k = 'old_no_note'), 'b2b2b2b2-0000-4000-8000-0000000000b2', 'profile', gen_random_uuid(), 'spam',
+        null, 'dismissed', now() - interval '13 months', now() - interval '14 months');
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+set local role service_role;
+select pg_temp.check(public.svc_content_reports_retention() >= 2, 'retention clears at least the two made-up old reports');
+select pg_temp.check(public.svc_content_reports_retention() = 0, 'a second run clears nothing');
+reset role;
+select pg_temp.check((select note is null and reporter_id is null and status = 'actioned' and reason = 'other' and handled_at is not null
+                      from public.content_reports where id = (select id from t_ids where k = 'old_closed')),
+                     'a report closed 13 months ago loses its note and reporter, the rest stays');
+select pg_temp.check((select reporter_id is null from public.content_reports where id = (select id from t_ids where k = 'old_no_note')),
+                     'an old closed report without a note still loses its reporter');
+select pg_temp.check((select note = 'A made-up note.' and reporter_id = 'b2b2b2b2-0000-4000-8000-0000000000b2'
+                      from public.content_reports where id = (select id from t_ids where k = 'young_closed')),
+                     'a report closed 11 months ago keeps its note and reporter');
+select pg_temp.check((select note = 'A made-up note.' and reporter_id = 'b2b2b2b2-0000-4000-8000-0000000000b2'
+                      from public.content_reports where id = (select id from t_ids where k = 'old_open')),
+                     'an open report keeps its note and reporter, however old');
+
 select 'all passed';
 
 rollback;
