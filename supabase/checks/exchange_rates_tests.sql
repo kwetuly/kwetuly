@@ -107,11 +107,11 @@ select pg_temp.expect_error($q$insert into public.exchange_rates (currency, tzs_
                             'check constraint refuses a currency off the list', '23514', 'exchange_rates_currency_allowed');
 select pg_temp.expect_error($q$truncate public.exchange_rates$q$, 'truncate refused', '42501', 'exchange rates are kept');
 -- Override digest: a '|' inside a field cannot make two different forms match.
-select pg_temp.check(private.exchange_override_digest('PLN', 700, 'X|https://a', null, current_date, current_date + 7, null)
-                     <> private.exchange_override_digest('PLN', 700, 'X', 'https://a', current_date, current_date + 7, null),
-                     'digest: name "X|https://a" without link differs from name "X" with link "https://a"');
-select pg_temp.check(private.exchange_override_digest('PLN', 700, 'X', null, current_date, current_date + 7, 'a|b')
-                     <> private.exchange_override_digest('PLN', 700, 'X', null, current_date, current_date + 7, null),
+select pg_temp.check(private.exchange_override_digest('PLN', 700, 'XY|https://a', null, current_date, current_date + 7, null)
+                     <> private.exchange_override_digest('PLN', 700, 'XY', 'https://a', current_date, current_date + 7, null),
+                     'digest: name "XY|https://a" without link differs from name "XY" with link "https://a"');
+select pg_temp.check(private.exchange_override_digest('PLN', 700, 'XY', null, current_date, current_date + 7, 'a|b')
+                     <> private.exchange_override_digest('PLN', 700, 'XY', null, current_date, current_date + 7, null),
                      'digest: a note differs from no note');
 select pg_temp.check(not has_function_privilege('authenticated', 'private.exchange_override_digest(text, numeric, text, text, date, date, text)', 'execute'),
                      'clients cannot run the digest function');
@@ -332,10 +332,10 @@ select pg_temp.check((select x ->> 'reason' = 'first' and x -> 'reference_rate' 
                      'first override: reference_rate and diff_pct are null');
 
 -- Confirming with the "|" example forms swapped does not save.
-select pg_temp.check((public.admin_set_rate_override('NOK', 250, 'X|https://a', null, (select d from t_day), (select d from t_day) + 7, null, false) ->> 'reason') = 'first',
+select pg_temp.check((public.admin_set_rate_override('NOK', 250, 'XY|https://a', null, (select d from t_day), (select d from t_day) + 7, null, false) ->> 'reason') = 'first',
                      'NOK first override asks to confirm');
-select pg_temp.check((public.admin_set_rate_override('NOK', 250, 'X', 'https://a', (select d from t_day), (select d from t_day) + 7, null, true) ->> 'saved')::boolean is false,
-                     'confirming name "X" with link "https://a" does not match name "X|https://a"');
+select pg_temp.check((public.admin_set_rate_override('NOK', 250, 'XY', 'https://a', (select d from t_day), (select d from t_day) + 7, null, true) ->> 'saved')::boolean is false,
+                     'confirming name "XY" with link "https://a" does not match name "XY|https://a"');
 select pg_temp.check((select count(*) = 0 from public.admin_exchange_rates('NOK', 10)), 'no NOK override saved');
 
 -- A second EUR override ends the first.
