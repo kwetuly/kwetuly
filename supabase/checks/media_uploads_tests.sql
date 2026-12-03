@@ -77,7 +77,9 @@ select 'cover1', s.id, s.path, s.thumb_path
 from public.start_media_upload('cover', 'guide', '97979797-0000-4000-8000-000000000097', 'webp', 'photo-consent-2026-11') s;
 select pg_temp.check((select bucket = 'media-staging' from public.start_media_upload('gallery', 'guide', '97979797-0000-4000-8000-000000000097', 'webp', 'photo-consent-2026-11')),
                      'uploads go to the private staging bucket (M1)');
-select pg_temp.check((select state = 'uploading' and consented_at is not null from public.media m join t_ids t on t.id = m.id where t.k = 'cover1'),
+-- consented_at is not in the owner's column grants; owners read it through public.my_media (N6).
+select pg_temp.check((select state = 'uploading' and consented_at is not null
+                      from public.my_media('guide', '97979797-0000-4000-8000-000000000097') m join t_ids t on t.id = m.id where t.k = 'cover1'),
                      'new row is uploading, consent time set');
 
 select pg_temp.expect_error($q$select * from public.start_media_upload('cover', 'guide', '98989898-0000-4000-8000-000000000098', 'webp', 'photo-consent-2026-11')$q$,
@@ -97,8 +99,11 @@ select pg_temp.expect_error($q$insert into public.media (owner_id, subject_kind,
 insert into t_ids (k, id, path, thumb)
 select 'cover2', s.id, s.path, s.thumb_path
 from public.start_media_upload('cover', 'guide', '97979797-0000-4000-8000-000000000097', 'webp', 'photo-consent-2026-11') s;
+-- removed_reason is not in the client column grants (and not in my_media), so this is read as postgres.
+reset role;
 select pg_temp.check((select state = 'removed' and removed_reason = 'replaced' from public.media m join t_ids t on t.id = m.id where t.k = 'cover1'),
                      'a new cover start gives up the unfinished one');
+set local role authenticated;
 
 -- Clients cannot finish, check or rewrite rows.
 select pg_temp.expect_error($q$update public.media set state = 'live' where id = (select id from t_ids where k = 'cover2')$q$, 'owner sets live');
@@ -203,8 +208,15 @@ select public.svc_release_media((select id from t_ids where k = 'cover2'), 'a1a1
 select pg_temp.check((select finishing_claim is not null from public.media where id = (select id from t_ids where k = 'cover2')), 'release with another claim id does nothing (L-c)');
 select pg_temp.expect_error($q$select * from public.svc_claim_media((select id from t_ids where k = 'cover2'), 'a1a1a1a1-0000-4000-8000-0000000000a1')$q$,
   'second claim within 5 minutes (N3)');
+-- The storage policy helpers are granted to authenticated only (not service_role), so these two run as
+-- postgres. media_upload_slot answers for the caller (auth.uid()), so the owner's claims are set: only
+-- the claim can then make it say no.
+reset role;
+select set_config('request.jwt.claims', '{"sub":"a1a1a1a1-0000-4000-8000-0000000000a1","role":"authenticated","aal":"aal1"}', true);
 select pg_temp.check((select not private.media_path_deletable('media-staging', path) from t_ids where k = 'cover2'), 'staging file kept while claimed (N3)');
 select pg_temp.check((select not private.media_upload_slot('media-staging', path) from t_ids where k = 'cover2'), 'no upload while claimed (N3)');
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+set local role service_role;
 select pg_temp.expect_error($q$select * from public.svc_finish_media((select id from t_ids where k = 'cover2'), 'a1a1a1a1-0000-4000-8000-0000000000a1', (select claim from t_claims where id = (select id from t_ids where k = 'cover2')), 2000, 667)$q$,
   'finish with a cache header other than max-age=3600 (M4)');
 select pg_temp.expect_error($q$select * from public.svc_finish_media((select id from t_ids where k = 'cover2'), 'b2b2b2b2-0000-4000-8000-0000000000b2', (select claim from t_claims where id = (select id from t_ids where k = 'cover2')), 2000, 667)$q$,
@@ -327,10 +339,14 @@ reset role;
 select set_config('request.jwt.claims', '{"sub":"a1a1a1a1-0000-4000-8000-0000000000a1","role":"authenticated","aal":"aal1"}', true);
 set local role authenticated;
 select pg_temp.check((select count(*) > 0 from public.my_uploaded_files() where bucket_id = 'media'), 'account deletion lists public photo files by folder');
-select pg_temp.check((select count(*) >= 3 and bool_and(consent_version is not null) from public.my_media('guide', '97979797-0000-4000-8000-000000000097')),
+-- Cover and gallery photos need consent; the avatar row from 1b was started without one (avatars need none).
+select pg_temp.check((select count(*) >= 3 and bool_and(consent_version is not null) from public.my_media('guide', '97979797-0000-4000-8000-000000000097')
+                      where field in ('cover', 'gallery')),
                      'owner reads consent through my_media (N6)');
 select pg_temp.check(public.remove_all_my_media() >= 3, 'remove_all_my_media removes every shown photo');
-select pg_temp.check((select count(*) = 0 from public.media where state <> 'removed'), 'nothing of the owner is left shown');
+-- Limited to the made-up guide: the owner also sees other people's shown photos on a real test project.
+select pg_temp.check((select count(*) = 0 from public.media where subject_id = '97979797-0000-4000-8000-000000000097' and state <> 'removed'),
+                     'nothing of the owner is left shown');
 select pg_temp.check((select bool_and(private.media_path_deletable(bucket_id, name)) from public.my_uploaded_files()
                       where bucket_id in ('media', 'media-pending', 'media-staging')), 'every photo file is now deletable');
 reset role;

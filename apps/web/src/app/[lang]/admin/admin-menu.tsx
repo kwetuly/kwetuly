@@ -65,6 +65,7 @@ export function AdminMenu({ locale, current }: { locale: string; current?: strin
         { href: `${a}/news`, label: 'News', icon: Newspaper },
         { href: `${a}/places`, label: 'Places', icon: MapPin },
         { href: `${a}/media`, label: 'Shared media', icon: ImageIcon },
+        { href: `${a}/photos`, label: 'Photos', hint: 'Profile photos to check and reports', icon: ImageIcon },
         { href: `${a}/shop`, label: 'Merchandise', icon: ShoppingBag },
       ],
     },

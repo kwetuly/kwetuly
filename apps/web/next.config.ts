@@ -1,5 +1,13 @@
 import type { NextConfig } from "next";
 
+const supabaseHost = (() => {
+  try {
+    return new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "").hostname || "zsymxfommlxqqfywekuy.supabase.co";
+  } catch {
+    return "zsymxfommlxqqfywekuy.supabase.co";
+  }
+})();
+
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
@@ -9,9 +17,12 @@ const nextConfig: NextConfig = {
   allowedDevOrigins: ["192.168.1.131"],
   images: {
     // Stock photos (see src/lib/photos.ts) and guide photos stored in Supabase.
+    // QA M1 (S6): optimised copies are kept at most an hour, like the photo files themselves.
+    minimumCacheTTL: 3600,
     remotePatterns: [
       { protocol: "https", hostname: "images.unsplash.com" },
-      { protocol: "https", hostname: "zsymxfommlxqqfywekuy.supabase.co", pathname: "/storage/v1/object/public/**" },
+      // QA L8: the storage host comes from the project URL, so a test project works too.
+      { protocol: "https", hostname: supabaseHost, pathname: "/storage/v1/object/public/**" },
     ],
   },
   experimental: {

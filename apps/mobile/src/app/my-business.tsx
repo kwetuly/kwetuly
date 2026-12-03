@@ -4,7 +4,7 @@ import { Redirect, Stack, router, type Href } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { cleanPhoto } from '@/lib/clean-photo';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BUSINESS_TYPES, OWNER_BUSINESS_TYPES, REGIONS, isDisplayNameReservedError, isReservedDisplayName, formatUsd, hasValidBadge, isReservableType, reservationInboxText, linkTexts, normaliseProfileWebsite, resolvePhone, type BusinessType } from '@kwetuly/shared';
+import { BUSINESS_TYPES, OWNER_BUSINESS_TYPES, REGIONS, coverGalleryOwnerText, isDisplayNameReservedError, isReservedDisplayName, formatUsd, hasValidBadge, isReservableType, reservationInboxText, linkTexts, normaliseProfileWebsite, resolvePhone, type BusinessType } from '@kwetuly/shared';
 import { GLYPHS } from '@/components/glyph';
 import { Avatar, Badge, Button, Card, ChipSelect, EmptyState, Field, FormMessage, FormScreen, ListGroup, ListRow, MetaItems, Muted, ScreenState, SectionTitle } from '@/components/ui';
 import { useProfile, useSession } from '@/lib/auth';
@@ -125,7 +125,8 @@ function Editor({
     } catch (e) {
       // The database's own website rules: say the website is not allowed, not "could not save".
       const websiteRefused = (e as Error)?.message?.includes('website_not_allowed');
-      setMessage({ tone: 'error', text: websiteRefused ? linkTexts(locale).websiteBlocked : isDisplayNameReservedError(e as Error) ? t.auth.nameReserved : t.auth.error });
+      const photoRefused = (e as Error)?.message?.includes('photo_not_allowed');
+      setMessage({ tone: 'error', text: photoRefused ? coverGalleryOwnerText(locale).photoNotAllowed : websiteRefused ? linkTexts(locale).websiteBlocked : isDisplayNameReservedError(e as Error) ? t.auth.nameReserved : t.auth.error });
     } finally {
       setBusy(false);
     }
