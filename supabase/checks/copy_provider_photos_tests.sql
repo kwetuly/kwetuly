@@ -462,6 +462,24 @@ select pg_temp.check(not exists (select 1 from public.svc_media_sweep_list(1000)
                                  where s.bucket_id = 'avatars' and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000003.jpg'),
                      'an original that was never copied is kept');
 reset role;
+-- M1d: with a wrong address setting the still linked main photo is kept (links are matched on the path);
+-- with no address set nothing is listed at all.
+update private.settings set value = 'https://otherprojectrefxxxxx.supabase.co' where key = 'storage_public_url';
+set local role service_role;
+select pg_temp.check(not exists (select 1 from public.svc_media_sweep_list(1000) s
+                                 where s.bucket_id = 'avatars' and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-1700000000066.jpg'),
+                     'with a wrong address a linked main photo is still kept (M1)');
+select pg_temp.check(exists (select 1 from public.svc_media_sweep_list(1000) s
+                             where s.bucket_id = 'avatars' and s.reason = 'copied_original'
+                               and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000070.jpg'),
+                     'with a wrong address an unlinked original is still found');
+reset role;
+delete from private.settings where key = 'storage_public_url';
+set local role service_role;
+select pg_temp.check(not exists (select 1 from public.svc_media_sweep_list(1000) s where s.reason = 'copied_original'),
+                     'with no address set no copied original is listed (M1)');
+reset role;
+insert into private.settings (key, value) values ('storage_public_url', 'https://abcdefghijklmnopqrst.supabase.co');
 -- Another business still links to photo 70: kept. The main photo changes: photo 66 may go.
 insert into public.providers (id, owner_id, business_name, base_region, business_type, verification_status, photos)
 values ('e8e8e8e8-0000-4000-8000-0000000000e8', 'a1a1a1a1-0000-4000-8000-0000000000a1', 'CP linking lodge', 'Arusha', 'lodge', 'approved',
@@ -475,6 +493,35 @@ select pg_temp.check(exists (select 1 from public.svc_media_sweep_list(1000) s
                              where s.bucket_id = 'avatars' and s.reason = 'copied_original'
                                and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-1700000000066.jpg'),
                      'once it is no longer the main photo, that original is listed too');
+reset role;
+-- L2: e8's copy of photo 70 is new, so the original waits 7 days from that copy too.
+insert into t_lines (k, id) select 'e8', id from private.provider_photo_copies
+where provider_id = 'e8e8e8e8-0000-4000-8000-0000000000e8' and object_name like '%1700000000070.jpg';
+select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '.jpg', 50000, 'image/jpeg') from t_lines where k = 'e8';
+select pg_temp.put('media', 'a1a1a1a1-0000-4000-8000-0000000000a1/' || media || '-thumb.jpg', 50000, 'image/jpeg') from t_lines where k = 'e8';
+set local role service_role;
+select pg_temp.lease(array['e8']);
+select pg_temp.check((select public.svc_provider_photo_copy_done(id, media, 'jpg', 1200, 800) from t_lines where k = 'e8') = 'copied', 'e8''s copy of photo 70');
+select pg_temp.check(not exists (select 1 from public.svc_media_sweep_list(1000) s
+                                 where s.bucket_id = 'avatars' and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000070.jpg'),
+                     'a newer copy of the same object keeps the original (L2)');
+reset role;
+update private.provider_photo_copies set copied_at = now() - interval '8 days' where id = (select id from t_lines where k = 'e8');
+-- L1: a link outside providers (here a guide photo) keeps it too.
+insert into public.guides (id, owner_id, slug, display_name, base_region, verification_status, photo_url)
+values ('97979797-0000-4000-8000-0000000000c7', 'a1a1a1a1-0000-4000-8000-0000000000a1', 'cp-test-guide', 'CP Test Guide', 'Arusha', 'approved',
+        pg_temp.url('business-extra-1700000000070.jpg'));
+set local role service_role;
+select pg_temp.check(not exists (select 1 from public.svc_media_sweep_list(1000) s
+                                 where s.bucket_id = 'avatars' and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000070.jpg'),
+                     'a guide photo linking the object keeps it (L1)');
+reset role;
+update public.guides set photo_url = null where id = '97979797-0000-4000-8000-0000000000c7';
+set local role service_role;
+select pg_temp.check(exists (select 1 from public.svc_media_sweep_list(1000) s
+                             where s.bucket_id = 'avatars' and s.reason = 'copied_original'
+                               and s.name = 'a1a1a1a1-0000-4000-8000-0000000000a1/business-extra-1700000000070.jpg'),
+                     'with every copy over 7 days old and no link left, the original is listed');
 reset role;
 
 select 'all passed';

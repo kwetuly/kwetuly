@@ -48,13 +48,23 @@ Deno.serve(async (req) => {
   const dryRun = body.dry_run === true;
 
   const db = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false } });
+
+  // S6: notes of reports closed more than 12 months ago are cleared (Walter 2026-11-28). First, so a
+  // failing photo list never stops it (security review L4); not on a dry run. Counts only.
+  let report_notes_cleared = 0;
+  if (!dryRun) {
+    const { data: notesCleared, error: notesError } = await db.rpc('svc_content_reports_retention');
+    if (notesError) console.error('media-sweep: report retention failed');
+    else report_notes_cleared = Number(notesCleared ?? 0);
+  }
+
   const [{ data, error }, { data: totalData, error: countError }] = await Promise.all([
     db.rpc('svc_media_sweep_list', { p_limit: 500 }),
     db.rpc('svc_media_bucket_count'),
   ]);
   if (error || countError) {
-    console.error('media-sweep: list failed');
-    return json({ error: 'failed' }, 500);
+    console.error('media-sweep: list failed', JSON.stringify({ report_notes_cleared }));
+    return json({ error: 'failed', report_notes_cleared }, 500);
   }
   const rows = (data ?? []) as { bucket_id: string; name: string; reason: string }[];
   const listed: Record<string, number> = {};
@@ -90,10 +100,6 @@ Deno.serve(async (req) => {
       failed += batch.length - (gone ?? []).length;
     }
   }
-  // S6: notes of reports closed more than 12 months ago are cleared (Walter 2026-11-28). Counts only.
-  const { data: notesCleared, error: notesError } = await db.rpc('svc_content_reports_retention');
-  if (notesError) console.error('media-sweep: report retention failed');
-  const report_notes_cleared = Number(notesCleared ?? 0);
   console.log('media-sweep', JSON.stringify({ listed, removed, failed, orphans_kept: tripped, report_notes_cleared }));
   return json({ dry_run: false, orphans_kept: tripped, listed, removed, failed, report_notes_cleared });
 });

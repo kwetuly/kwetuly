@@ -23,9 +23,16 @@
 -- dismissed), its note (free text that may hold personal details) is cleared. The kind, reason, status
 -- and times stay, for the record of what was done. public.svc_content_reports_retention() does it; the
 -- hourly media-sweep Edge Function calls it. Open reports are never cleared.
--- FOR LEGAL: no privacy page text mentions reports yet. The privacy notice should say that a report's
--- note is kept for 12 months after the report is closed, then deleted, and that the person reported is
--- not told who reported.
+-- FOR LEGAL (security review L5): the privacy page (apps/web/src/app/[lang]/privacy/page.tsx, around
+-- lines 92 and 101) says admins read messages and requests to "deal with reports", but says nothing
+-- about how long reports are kept. Suggested points for the privacy notice:
+--   - A report's note is cleared 12 months after the report is closed (actioned or dismissed), by the
+--     hourly sweep. Open reports keep their note until an admin closes them.
+--   - The rest of the report (who reported, reporter_id; what was reported; the reason; status; who
+--     handled it and when) is kept with no end date, as the record of what was done. When the reporter
+--     deletes their account, reporter_id becomes null and the rest stays.
+--   - Cleared notes stay in database backups until those backups expire (the backup period).
+--   - The person reported is not told who reported.
 --
 -- Undo (only before real reports exist; dropping the table deletes them):
 --   drop function public.svc_content_reports_retention(),

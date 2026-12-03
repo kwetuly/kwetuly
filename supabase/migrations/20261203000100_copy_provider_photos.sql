@@ -55,9 +55,14 @@
 --      or copied again.
 --      Copied originals (Walter approved 2026-11-28): the original of a copied photo that is still live
 --      is deleted from `avatars` by the same hourly sweep (reason 'copied_original') 7 days after the
---      copy (copied_at), so browser and CDN caches of the old link have run out. Never while any business
---      still links to that object (photos or the main photo, photo_url; QA N5 keeps photo_url on copy),
---      so a main photo that is also a copied photo stays until the owner changes the main photo.
+--      copy (copied_at), so browser and CDN caches of the old link have run out. Only when every copy
+--      line of that object is over 7 days old, and never while any link still names the object: business
+--      photos and main photo (photo_url, kept on copy, QA N5), tour operator logos, trip covers, guide
+--      and package photos, shop products and (with S12) listing photos. The match is on the path, not
+--      the address, so a wrong or missing storage_public_url keeps files; with no address set nothing is
+--      listed. At most 100 a run, listed after removed, blocked and staged files (security review M1, L1-L3).
+--      S12 RE-CREATES svc_media_sweep_list: its section E must copy the 'blocked' and 'copied_original'
+--      branches of this file exactly.
 --   4. Owners (not admins, not the service) may only add links to their own existing `avatars` object,
 --      at this project's address, in the form the website and app write; no link to a blocked object may
 --      stay (guard on providers.photos and photo_url, L1, N1, N2).
@@ -80,6 +85,7 @@
 --     public.storage_public_url(), private.media_imported_removed(), private.provider_photos_queue(),
 --     private.guard_provider_photos(), private.provider_photo_link_ok(text, uuid, boolean),
 --     private.avatar_object_exists(text), private.avatar_object_blocked(text), private.provider_photo_object_blocked(text),
+--     private.avatars_object_linked(text),
 --     private.provider_photo_copies_fill(uuid), private.provider_photo_unlink(uuid, text, boolean),
 --     private.avatars_object_name(text, uuid);
 --   drop table private.provider_photo_copies, private.blocked_avatar_objects, private.settings;
@@ -133,7 +139,7 @@ $$;
 
 revoke execute on function private.avatars_object_name(text, uuid) from public, anon, authenticated;
 
-create table private.blocked_avatar_objects (
+create table if not exists private.blocked_avatar_objects (
   name text primary key,
   media_id uuid,
   reason text not null check (reason in ('removed', 'hidden')),
@@ -142,7 +148,7 @@ create table private.blocked_avatar_objects (
 alter table private.blocked_avatar_objects enable row level security;
 revoke all on private.blocked_avatar_objects from public, anon, authenticated;
 
-create table private.provider_photo_copies (
+create table if not exists private.provider_photo_copies (
   id uuid primary key default gen_random_uuid(),
   provider_id uuid not null references public.providers (id) on delete cascade,
   -- 0 = the main photo (photo_url); 1-100 = providers.photos.
@@ -163,10 +169,13 @@ create table private.provider_photo_copies (
   updated_at timestamptz not null default now(),
   constraint provider_photo_copies_reason check ((state = 'skipped') = (reason is not null))
 );
-create unique index provider_photo_copies_object on private.provider_photo_copies (provider_id, object_name) where object_name is not null;
-create unique index provider_photo_copies_link on private.provider_photo_copies (provider_id, source_url) where object_name is null;
-create index provider_photo_copies_media on private.provider_photo_copies (media_id);
-create index provider_photo_copies_state on private.provider_photo_copies (state, provider_id, position);
+create unique index if not exists provider_photo_copies_object on private.provider_photo_copies (provider_id, object_name) where object_name is not null;
+create unique index if not exists provider_photo_copies_link on private.provider_photo_copies (provider_id, source_url) where object_name is null;
+create index if not exists provider_photo_copies_media on private.provider_photo_copies (media_id);
+create index if not exists provider_photo_copies_state on private.provider_photo_copies (state, provider_id, position);
+
+-- I1: a project that already ran an earlier version of this file gets the column too.
+alter table private.provider_photo_copies add column if not exists copied_at timestamptz;
 
 alter table private.provider_photo_copies enable row level security;
 revoke all on private.provider_photo_copies from public, anon, authenticated;
@@ -425,6 +434,54 @@ $$;
 revoke all on function public.my_media_original(uuid) from public, anon;
 grant execute on function public.my_media_original(uuid) to authenticated;
 
+-- Does any link anywhere still name this `avatars` object? Matched on the path only, without this
+-- project's address, so a wrong or missing address setting keeps the file (security review M1b, L1).
+-- Tables that a later slice adds (listings photos from S12) are checked only when they exist.
+create or replace function private.avatars_object_linked(p_name text)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_needle text := '/storage/v1/object/public/avatars/' || p_name;
+  v_hit boolean;
+  r record;
+begin
+  if p_name is null or p_name = '' then
+    return true;
+  end if;
+  if exists (select 1 from public.providers p
+             where strpos(coalesce(p.photo_url, ''), v_needle) > 0
+                or exists (select 1 from unnest(p.photos) u where strpos(u, v_needle) > 0)) then
+    return true;
+  end if;
+  for r in
+    select v.t, v.c, col.data_type
+    from (values ('tour_operators', 'logo_url'), ('trips', 'cover_url'), ('guides', 'photo_url'),
+                 ('guide_packages', 'photo_url'), ('shop_products', 'photo_url'), ('listings', 'photos')) as v(t, c)
+    join information_schema.columns col
+      on col.table_schema = 'public' and col.table_name = v.t and col.column_name = v.c
+    where to_regclass('public.' || v.t) is not null
+  loop
+    if r.data_type = 'ARRAY' then
+      execute format('select exists (select 1 from public.%I x where exists (select 1 from unnest(x.%I) u where strpos(u, $1) > 0))', r.t, r.c)
+        into v_hit using v_needle;
+    else
+      execute format('select exists (select 1 from public.%I x where strpos(x.%I, $1) > 0)', r.t, r.c)
+        into v_hit using v_needle;
+    end if;
+    if v_hit then
+      return true;
+    end if;
+  end loop;
+  return false;
+end;
+$$;
+
+revoke execute on function private.avatars_object_linked(text) from public, anon, authenticated;
+
 -- The hourly media sweep also deletes blocked originals still in `avatars` (N3: a failed delete is
 -- tried again every hour). Same as 20261126000100 plus the 'blocked' and 'copied_original' parts.
 create or replace function public.svc_media_sweep_list(p_limit int default 500)
@@ -468,19 +525,26 @@ as $$
     join private.blocked_avatar_objects b on b.name = o.name
     where o.bucket_id = 'avatars'
     union all
-    -- Originals of copied photos, 7 days after the copy, once no business links to them (Walter 2026-11-28).
-    select o.bucket_id, o.name, 'copied_original'
-    from storage.objects o
-    join private.provider_photo_copies c on c.object_name = o.name and c.state = 'copied'
-    where o.bucket_id = 'avatars'
-      and c.copied_at < now() - interval '7 days'
-      and not exists (
-        select 1 from public.providers p
-        cross join lateral unnest(array_remove(coalesce(p.photos, '{}') || array[p.photo_url], null)) as u(url)
-        where private.avatars_object_name(u.url, null) = c.object_name)
+    -- Originals of copied photos (Walter 2026-11-28; security review M1, L2, L3). S12's section E must
+    -- copy this branch exactly. Nothing when the storage address is not set (M1a); every copy of the
+    -- object is over 7 days old (L2); no link anywhere still names it, matched without the address so a
+    -- wrong setting keeps files (M1b, L1); at most 100 a run (M1c).
+    (select o.bucket_id, o.name, 'copied_original'
+     from storage.objects o
+     where o.bucket_id = 'avatars'
+       and public.storage_public_url() is not null
+       and exists (select 1 from private.provider_photo_copies c where c.object_name = o.name and c.state = 'copied')
+       and not exists (select 1 from private.provider_photo_copies c
+                       where c.object_name = o.name and (c.copied_at is null or c.copied_at >= now() - interval '7 days')
+                         and c.state = 'copied')
+       and not private.avatars_object_linked(o.name)
+     order by o.name
+     limit 100)
   )
+  -- L3: removed, blocked and staged files first; originals of copied photos last.
   select h.bucket_id, h.name, min(h.reason) from hits h group by h.bucket_id, h.name
-  order by 1, 2
+  order by case min(h.reason) when 'removed' then 0 when 'blocked' then 1 when 'staged' then 2
+                              when 'copied_original' then 4 else 3 end, 1, 2
   limit greatest(1, least(coalesce(p_limit, 500), 1000));
 $$;
 
