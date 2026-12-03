@@ -19,19 +19,22 @@
 -- Crew and team reports are allowed by the table but refused by report_content until S16 adds the
 -- crew tables and extends private.report_subject_ok().
 --
--- Retention (Walter approved 2026-11-28): 12 months after a report is closed (actioned or
--- dismissed), its note (free text that may hold personal details) is cleared. The kind, reason, status
--- and times stay, for the record of what was done. public.svc_content_reports_retention() does it; the
--- hourly media-sweep Edge Function calls it. Open reports are never cleared.
+-- Retention (Walter approved 2026-11-28 for the note, 2026-12-03 for the reporter): 12 months after a
+-- report is closed (actioned or dismissed), its note (free text that may hold personal details) and who
+-- sent it (reporter_id) are cleared. The kind, thing reported, reason, status, who handled it and the
+-- times stay, for the record of what was done. public.svc_content_reports_retention() does it; the
+-- hourly media-sweep Edge Function calls it. Open reports are never cleared. A cleared report no longer
+-- shows to its reporter ("Reporters read their own reports" needs reporter_id); the admin screen lists
+-- open reports only and never shows the reporter.
 -- FOR LEGAL (security review L5): the privacy page (apps/web/src/app/[lang]/privacy/page.tsx, around
 -- lines 92 and 101) says admins read messages and requests to "deal with reports", but says nothing
 -- about how long reports are kept. Suggested points for the privacy notice:
---   - A report's note is cleared 12 months after the report is closed (actioned or dismissed), by the
---     hourly sweep. Open reports keep their note until an admin closes them.
---   - The rest of the report (who reported, reporter_id; what was reported; the reason; status; who
---     handled it and when) is kept with no end date, as the record of what was done. When the reporter
---     deletes their account, reporter_id becomes null and the rest stays.
---   - Cleared notes stay in database backups until those backups expire (the backup period).
+--   - 12 months after a report is closed (actioned or dismissed), its note and who sent it (reporter_id)
+--     are cleared by the hourly sweep. Open reports keep both until an admin closes them. Who sent a
+--     report is also cleared at once when that person deletes their account.
+--   - The rest of the report (what was reported, the reason, status, who handled it and when) is kept
+--     with no end date, as the record of what was done.
+--   - Cleared notes and reporters stay in database backups until those backups expire (the backup period).
 --   - The person reported is not told who reported.
 --
 -- Undo (only before real reports exist; dropping the table deletes them):
@@ -238,7 +241,7 @@ grant execute on function public.admin_reports(text, int) to authenticated;
 grant execute on function public.admin_resolve_report(uuid, text) to authenticated;
 
 -- ---------------------------------------------------------------------------
--- 5. Retention: notes of reports closed more than 12 months ago are cleared (service role only)
+-- 5. Retention: note and reporter of reports closed more than 12 months ago are cleared (service only)
 -- ---------------------------------------------------------------------------
 create or replace function public.svc_content_reports_retention()
 returns int
@@ -250,10 +253,10 @@ declare
   v_count int;
 begin
   update public.content_reports r
-  set note = null
+  set note = null, reporter_id = null
   where r.status in ('actioned', 'dismissed')
     and r.handled_at < now() - interval '12 months'
-    and r.note is not null;
+    and (r.note is not null or r.reporter_id is not null);
   get diagnostics v_count = row_count;
   return v_count;
 end;

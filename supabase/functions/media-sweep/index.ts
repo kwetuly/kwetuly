@@ -49,8 +49,9 @@ Deno.serve(async (req) => {
 
   const db = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false } });
 
-  // S6: notes of reports closed more than 12 months ago are cleared (Walter 2026-11-28). First, so a
-  // failing photo list never stops it (security review L4); not on a dry run. Counts only.
+  // S6: note and reporter of reports closed more than 12 months ago are cleared (Walter 2026-11-28 and
+  // 2026-12-03). First, so a failing photo list never stops it (security review L4); not on a dry run.
+  // Counts only.
   let report_notes_cleared = 0;
   if (!dryRun) {
     const { data: notesCleared, error: notesError } = await db.rpc('svc_content_reports_retention');
