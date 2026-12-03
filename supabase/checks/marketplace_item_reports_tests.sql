@@ -104,13 +104,18 @@ select pg_temp.expect_error($q$select public.report_content('listing', 'f3f3f3f3
   'market off: report_content refuses a sell item', 'report:unknown_subject');
 reset role;
 
--- Missing switch rows: refused (fail closed).
+-- Missing switch rows: refused (fail closed). Switches are never deleted in real use, so the guard
+-- trigger is turned off just around the deletes (inside this transaction, rolled back with it).
 update public.site_settings set value = '{"on": true}' where key = 'feature.marketplace';
+alter table public.site_settings disable trigger site_settings_feature_guard;
 delete from public.site_settings where key = 'feature.marketplace_rentals';
+alter table public.site_settings enable trigger site_settings_feature_guard;
 select pg_temp.check(not private.report_subject_ok('listing', 'f3f3f3f3-0000-4000-8000-000000000004'), 'no rentals row: a rental cannot be reported');
 select pg_temp.check(not private.lead_target_ok(null, 'f1f1f1f1-0000-4000-8000-0000000000f1', 'f3f3f3f3-0000-4000-8000-000000000004'), 'no rentals row: enquiry about a rental refused');
 select pg_temp.check(private.report_subject_ok('listing', 'f3f3f3f3-0000-4000-8000-000000000002'), 'no rentals row: a sell item can still be reported');
+alter table public.site_settings disable trigger site_settings_feature_guard;
 delete from public.site_settings where key = 'feature.marketplace';
+alter table public.site_settings enable trigger site_settings_feature_guard;
 select pg_temp.check(not private.report_subject_ok('listing', 'f3f3f3f3-0000-4000-8000-000000000002'), 'no market row: a sell item cannot be reported');
 select pg_temp.check(not private.lead_target_ok(null, 'f1f1f1f1-0000-4000-8000-0000000000f1', 'f3f3f3f3-0000-4000-8000-000000000002'), 'no market row: enquiry about a sell item refused');
 

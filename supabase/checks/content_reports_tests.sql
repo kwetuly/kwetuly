@@ -134,6 +134,10 @@ select pg_temp.check((select bool_and(prosecdef and proconfig @> array['search_p
                                     'private.report_subject_ok(text, uuid)'::regprocedure)),
                      'definer functions pin an empty search_path');
 
+-- Products can be reported only while the market is on (S13, 20261203080000). On for the test (rolled back).
+insert into public.site_settings (key, value) values ('feature.marketplace', '{"on": true}')
+on conflict (key) do update set value = excluded.value;
+
 -- 1. Signed out ---------------------------------------------------------------------------
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
