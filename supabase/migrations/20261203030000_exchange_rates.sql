@@ -61,7 +61,8 @@
 --     public.admin_set_rate_override(text, numeric, text, text, date, date, text, boolean),
 --     public.admin_rates_fetch_request(), public.svc_exchange_fetch_failed(text, text, uuid),
 --     public.svc_exchange_rates_save(jsonb, text, uuid, int, int), public.current_rates(),
---     private.run_exchange_rates_fetch(), private.exchange_rates_watchdog();
+--     private.run_exchange_rates_fetch(), private.exchange_rates_watchdog(),
+--     private.exchange_override_digest(text, numeric, text, text, date, date, text);
 --   drop table private.exchange_rate_actions, private.exchange_override_pending,
 --     private.exchange_fetch_requests, private.exchange_fetch_log, public.exchange_rates;
 --   drop function private.exchange_rates_guard(), private.exchange_rates_alert(text, jsonb, interval),
@@ -227,7 +228,7 @@ create table private.exchange_fetch_requests (
 create index exchange_fetch_requests_at_idx on private.exchange_fetch_requests (at desc);
 
 -- First call of an override that needs confirming; the second, identical call must come within 10 minutes.
--- digest = md5 of every field of the form (currency, rate, source name, link, dates, note).
+-- digest = private.exchange_override_digest(...) of every field of the form.
 create table private.exchange_override_pending (
   admin_id uuid not null,
   currency char(3) not null,
@@ -540,6 +541,23 @@ $$;
 revoke all on function public.admin_rates_fetch_request() from public, anon;
 grant execute on function public.admin_rates_fetch_request() to authenticated;
 
+-- Digest of a whole override form, for the confirming second call. The fields are encoded as a JSON
+-- array (nulls stay JSON null), so a '|' or any other character inside a field cannot make two
+-- different forms look the same.
+create or replace function private.exchange_override_digest(
+  p_currency text, p_rate numeric, p_name text, p_url text, p_rate_date date, p_valid_until date, p_note text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select md5(jsonb_build_array(p_currency, p_rate::text, p_name, p_url, p_rate_date::text,
+                               p_valid_until::text, p_note)::text);
+$$;
+
+revoke execute on function private.exchange_override_digest(text, numeric, text, text, date, date, text)
+  from public, anon, authenticated, service_role;
+
 -- Returns {saved: true, id} or {saved: false, needs_confirm: true, reason, reference_rate, diff_pct}
 -- (reference_rate and diff_pct are null for reason 'first').
 -- Reference: the current BoT rate (at most 7 days old). Without one, both the newest override for that
@@ -601,8 +619,7 @@ begin
 
   -- One override change per currency at a time.
   perform pg_advisory_xact_lock(hashtext('exchange_override:' || v_currency));
-  v_digest := md5(concat_ws('|', v_currency, v_rate::text, v_name, coalesce(v_url, ''), p_rate_date::text,
-                            p_valid_until::text, coalesce(v_note, '')));
+  v_digest := private.exchange_override_digest(v_currency, v_rate, v_name, v_url, p_rate_date, p_valid_until, v_note);
 
   select r.tzs_per_unit into v_ref
     from public.exchange_rates r
