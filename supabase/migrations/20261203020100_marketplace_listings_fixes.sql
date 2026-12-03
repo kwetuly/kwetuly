@@ -6,7 +6,8 @@
 -- Slice S12, second file (QA and security re-checks 2026-11-28): the item guard, the variant guard,
 -- the product photo guard and remove_my_media, the check of published copies, and the admin review.
 -- Needs: 20261203020000_marketplace_listings.sql and everything it needs. Works with or without S6
--- (20261203000100_copy_provider_photos.sql); with S6, section E keeps S6's 'blocked' sweep rows.
+-- (20261203000100_copy_provider_photos.sql); with S6, section E keeps S6's 'blocked' and 'copied_original'
+-- sweep rows and its order.
 -- The first file creates placeholder guards (section 10) that refuse every client write with
 -- 'marketplace:not_ready'; this file replaces their bodies and triggers. If this file fails, run it again.
 --
@@ -41,6 +42,8 @@
 --   When an item leaves 'approved' (edit, hide as draft, reject) the publish marks of its pending photos
 --   are cleared. A photo added to an approved item waits as 'pending'; the item stays shown.
 --   The Kwetuly Shop's items, variants and photos are changed and deleted only by trusted callers.
+--   Unticking "Sample" on a business sends its approved items back to 'pending' (section F; Walter
+--   approved 2026-11-28).
 --
 -- Undo: drop trigger listings_guard, listings_guard_delete on public.listings; listing_variants_guard,
 --   listing_variants_deleted on public.listing_variants; media_guard_product on public.media;
@@ -50,8 +53,10 @@
 --   private.media_published_problem(uuid), public.admin_listing_queue(int, uuid),
 --   public.admin_review_listing(uuid, text, text, timestamptz, uuid[]), public.admin_publish_product_media(uuid).
 --   Without this file the first one has no guards: undo the first file too, or apply this one again.
---   private.media_sweep_hits() goes back to the first file's version (section E: then S6's 'blocked' rows
---   drop out of the sweep).
+--   re-create private.listing_sample_follow() from the first file, section 4. Items already sent back to
+--   pending stay pending; approve them again with admin_review_listing.
+--   private.media_sweep_hits() and public.svc_media_sweep_list(int) go back to the first file's version
+--   (section E: then S6's 'blocked' and 'copied_original' rows drop out of the sweep).
 
 -- ---------------------------------------------------------------------------
 -- Helpers
@@ -611,12 +616,20 @@ grant execute on function public.admin_review_listing(uuid, text, text, timestam
 grant execute on function public.admin_publish_product_media(uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
--- E. Sweep and S6 (20261203000100_copy_provider_photos.sql, branch claude/s6-cover-gallery). S6 adds
--- a 'blocked' branch to public.svc_media_sweep_list: originals in the `avatars` bucket named in
--- private.blocked_avatar_objects. The first file re-creates svc_media_sweep_list on top of
--- private.media_sweep_hits(), which would drop that branch; this version keeps it. S6 is applied before
--- S12 (block 00 before 02), but the branch is added only when private.blocked_avatar_objects exists, so
--- this file also works without S6. Rows as in S6: bucket 'avatars', the object name, reason 'blocked'.
+-- E. Sweep and S6 (20261203000100_copy_provider_photos.sql, branch claude/s6-cover-gallery, final S6
+-- commit a81b342). S6 adds two `avatars` parts to public.svc_media_sweep_list and orders the list:
+--   'blocked': originals named in private.blocked_avatar_objects;
+--   'copied_original': originals of copied photos: nothing when public.storage_public_url() is not set;
+--     every 'copied' line of the object is over 7 days old; private.avatars_object_linked() finds no
+--     link anywhere (it also reads listings.photos, so S12's product photos are covered); at most 100
+--     a run;
+--   order: removed 0, blocked 1, staged 2, others 3 (S12's published and unpublished too),
+--     copied_original 4; 'blocked' wins over 'copied_original' (min(reason), as S6).
+-- The first file re-creates svc_media_sweep_list on top of private.media_sweep_hits(); this section
+-- keeps S12's media rows and adds S6's parts with S6's exact text. S6 is applied before S12 (block 00
+-- before 02), but each part is added only when what it reads exists (tables, the copied_at column,
+-- public.storage_public_url(), private.avatars_object_linked(text)), so this file also works without S6
+-- or with an older S6.
 -- ---------------------------------------------------------------------------
 create or replace function private.media_sweep_hits()
 returns table (bucket_id text, name text, reason text)
@@ -626,6 +639,8 @@ security definer
 set search_path = ''
 as $$
 #variable_conflict use_column
+declare
+  v_parts text[] := '{}';
 begin
   return query
     with objs as (
@@ -665,13 +680,83 @@ begin
     )
     select h.bucket_id, h.name, min(h.reason) from hits h group by h.bucket_id, h.name;
   if to_regclass('private.blocked_avatar_objects') is not null then
+    v_parts := v_parts || $p$select o.bucket_id::text as bucket_id, o.name::text as name, 'blocked'::text as reason
+      from storage.objects o
+      join private.blocked_avatar_objects b on b.name = o.name
+      where o.bucket_id = 'avatars'$p$::text;
+  end if;
+  if to_regclass('private.provider_photo_copies') is not null
+     and to_regprocedure('private.avatars_object_linked(text)') is not null
+     and to_regprocedure('public.storage_public_url()') is not null
+     and exists (select 1 from pg_catalog.pg_attribute a
+                 where a.attrelid = to_regclass('private.provider_photo_copies')
+                   and a.attname = 'copied_at' and not a.attisdropped) then
+    v_parts := v_parts || $p$(select o.bucket_id::text as bucket_id, o.name::text as name, 'copied_original'::text as reason
+      from storage.objects o
+      where o.bucket_id = 'avatars'
+        and public.storage_public_url() is not null
+        and exists (select 1 from private.provider_photo_copies c where c.object_name = o.name and c.state = 'copied')
+        and not exists (select 1 from private.provider_photo_copies c
+                        where c.object_name = o.name and (c.copied_at is null or c.copied_at >= now() - interval '7 days')
+                          and c.state = 'copied')
+        and not private.avatars_object_linked(o.name)
+      order by o.name
+      limit 100)$p$::text;
+  end if;
+  if cardinality(v_parts) > 0 then
     return query execute
-      'select o.bucket_id::text, o.name::text, ''blocked''::text
-       from storage.objects o
-       join private.blocked_avatar_objects b on b.name = o.name
-       where o.bucket_id = ''avatars''';
+      'select s.bucket_id, s.name, min(s.reason) from (' || array_to_string(v_parts, ' union all ')
+      || ') s group by s.bucket_id, s.name';
   end if;
 end;
 $$;
 
 revoke execute on function private.media_sweep_hits() from public, anon, authenticated;
+
+-- S6's order (security review L3): removed, blocked and staged files first; originals of copied photos last.
+create or replace function public.svc_media_sweep_list(p_limit int default 500)
+returns table (bucket_id text, name text, reason text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select h.bucket_id, h.name, h.reason from private.media_sweep_hits() h
+  order by case h.reason when 'removed' then 0 when 'blocked' then 1 when 'staged' then 2
+                         when 'copied_original' then 4 else 3 end, 1, 2
+  limit greatest(1, least(coalesce(p_limit, 500), 1000));
+$$;
+
+revoke all on function public.svc_media_sweep_list(int) from public, anon, authenticated;
+grant execute on function public.svc_media_sweep_list(int) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- F. Unticking "Sample" on a business (Walter approved 2026-11-28, QA Low 5): when a business goes from
+-- sample to real (is_sample true -> false), its approved items go back to 'pending' for checking. The
+-- update runs here as security definer, so the item guard sees a trusted caller and, as for every item
+-- that leaves 'approved', clears the publish marks of its pending photos. Guides keep the first file's
+-- rule (label only). Re-created from the first file (section 4); the triggers there stay as they are.
+-- ---------------------------------------------------------------------------
+create or replace function private.listing_sample_follow()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_table_name = 'providers' then
+    update public.listings l
+    set is_sample = new.is_sample,
+        status = case when old.is_sample and not new.is_sample and l.status = 'approved'
+                      then 'pending'::public.package_status else l.status end
+    where l.provider_id = new.id
+      and (l.is_sample is distinct from new.is_sample
+           or (old.is_sample and not new.is_sample and l.status = 'approved'));
+  else
+    update public.listings l set is_sample = new.is_sample where l.guide_id = new.id and l.is_sample is distinct from new.is_sample;
+  end if;
+  return null;
+end;
+$$;
+
+revoke execute on function private.listing_sample_follow() from public, anon, authenticated;

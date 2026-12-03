@@ -366,7 +366,37 @@ reset role;
 update public.providers set is_sample = true where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
 select pg_temp.check((select is_sample and not is_published and status = 'approved' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000006'),
                      'old long-title row hidden and labelled without errors');
+-- Unticking "Sample" sends the business's approved items back to review and clears publish marks
+-- (Walter approved 2026-11-28). f01: a pending photo of c01 already marked for publishing (made by postgres).
+insert into public.media (id, owner_id, subject_kind, subject_id, field, path, thumb_path, consent_version, consented_at,
+                          state, mime, bytes, width, height, finished_at, publish_ok_at)
+values ('f0f0f0f0-0000-4000-8000-000000000001', 'd1d1d1d1-0000-4000-8000-0000000000d1', 'listing', 'c0c0c0c0-0000-4000-8000-000000000001', 'product',
+        'd1d1d1d1-0000-4000-8000-0000000000d1/f0f0f0f0-0000-4000-8000-000000000001.webp',
+        'd1d1d1d1-0000-4000-8000-0000000000d1/f0f0f0f0-0000-4000-8000-000000000001-thumb.webp', 'photo-consent-2026-11', now(),
+        'pending', 'image/webp', 50000, 1600, 1200, now(), now());
+select pg_temp.check((select status = 'approved' from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'), 'c01 approved before unticking');
 update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+select pg_temp.check((select bool_and(status = 'pending' and not is_sample) from public.listings
+                      where id in ('c0c0c0c0-0000-4000-8000-000000000001', 'c0c0c0c0-0000-4000-8000-000000000006')),
+                     'unticking Sample sends approved items back to pending');
+select pg_temp.check((select publish_ok_at is null from public.media where id = 'f0f0f0f0-0000-4000-8000-000000000001'),
+                     'unticking Sample clears the publish marks');
+-- Going the other way (real to sample) only labels: an approved item stays approved.
+update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
+update public.providers set is_sample = true where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+select pg_temp.check((select status = 'approved' and is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
+                     'ticking Sample keeps an approved item approved');
+-- An owner who is not an admin cannot untick their own Sample box: nothing changes, items stay approved.
+select set_config('request.jwt.claims', '{"sub":"d1d1d1d1-0000-4000-8000-0000000000d1","role":"authenticated","aal":"aal1"}', true);
+set local role authenticated;
+update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+reset role;
+select pg_temp.check((select is_sample from public.providers where id = 'a0a0a0a0-0000-4000-8000-0000000000a1')
+                     and (select status = 'approved' and is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000001'),
+                     'owner cannot untick Sample; items stay approved');
+-- Back to the state the later sections expect (a real business, c01 approved).
+update public.providers set is_sample = false where id = 'a0a0a0a0-0000-4000-8000-0000000000a1';
+update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000001';
 delete from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000006';
 
 -- 4. Guide seller, limits and unapproved sellers --------------------------------------------------------
@@ -429,7 +459,13 @@ set local role authenticated;
 update public.listings set is_sample = false, title = 'MK test sleeping bag, warm' where id = 'c0c0c0c0-0000-4000-8000-000000000002';
 reset role;
 select pg_temp.check((select is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000002'), 'seller cannot remove the sample label');
+-- Unticking a guide's Sample keeps the guide's approved items approved (the review rule is for businesses).
+update public.listings set status = 'approved' where id = 'c0c0c0c0-0000-4000-8000-000000000002';
 update public.guides set is_sample = false where id = 'b0b0b0b0-0000-4000-8000-0000000000b2';
+select pg_temp.check((select status = 'approved' and not is_sample from public.listings where id = 'c0c0c0c0-0000-4000-8000-000000000002'),
+                     'unticking a guide''s Sample keeps approved items approved');
+-- Back to pending: section 6 reviews c02.
+update public.listings set status = 'pending' where id = 'c0c0c0c0-0000-4000-8000-000000000002';
 
 -- 6. Product photos and approval of what the admin saw ------------------------------------------------------
 select set_config('request.jwt.claims', '{"sub":"d2d2d2d2-0000-4000-8000-0000000000d2","role":"authenticated","aal":"aal1"}', true);
@@ -568,10 +604,17 @@ select pg_temp.check(exists (select 1 from private.media_sweep_hits() s where s.
                              and s.name = (select path from t_ids where k = 'p1') and s.reason = 'unpublished'), 'sweep lists the stray copy');
 select pg_temp.check(not exists (select 1 from private.media_sweep_hits() s where s.bucket_id = 'media'
                                  and s.name = (select path from t_ids where k = 'p2')), 'sweep keeps the public copy');
--- With S6 applied, its blocked avatar originals stay in the sweep (second file, section E); without S6
--- the sweep still runs.
+-- With S6 applied (final commit a81b342), its avatar parts stay in the sweep (second file, section E):
+-- 'blocked' originals; 'copied_original' once every copy line is over 7 days old, nothing links to the
+-- object and the storage address is set; 'blocked' wins; copied originals come last in the list.
+-- Without S6 (or with an older S6) the sweep still runs.
 do $$
+declare
+  v_last_other bigint;
+  v_first_copied bigint;
 begin
+  perform 1 from private.media_sweep_hits();
+  perform 1 from public.svc_media_sweep_list(10);
   if to_regclass('private.blocked_avatar_objects') is not null then
     insert into storage.objects (bucket_id, name, owner_id, metadata)
     values ('avatars', 'mk-test/blocked-original.webp', null, '{"size": 1000, "mimetype": "image/webp"}');
@@ -580,11 +623,53 @@ begin
                    where s.bucket_id = 'avatars' and s.name = 'mk-test/blocked-original.webp' and s.reason = 'blocked') then
       raise exception 'FAIL: the sweep keeps S6''s blocked avatar originals';
     end if;
-  else
-    perform 1 from private.media_sweep_hits();
+  end if;
+  if to_regclass('private.provider_photo_copies') is not null
+     and to_regprocedure('private.avatars_object_linked(text)') is not null
+     and to_regprocedure('public.storage_public_url()') is not null
+     and exists (select 1 from pg_catalog.pg_attribute a
+                 where a.attrelid = to_regclass('private.provider_photo_copies') and a.attname = 'copied_at' and not a.attisdropped) then
+    -- Names nothing links to. copied-old: one line, 8 days old. copied-mixed: one old line (a1) and one
+    -- 1 day old (a5), so not every copy is over 7 days old. blocked-original: also copied 8 days ago.
+    insert into storage.objects (bucket_id, name, owner_id, metadata)
+    values ('avatars', 'mk-test/copied-old.webp', null, '{"size": 1000, "mimetype": "image/webp"}'),
+           ('avatars', 'mk-test/copied-mixed.webp', null, '{"size": 1000, "mimetype": "image/webp"}');
+    execute $x$insert into private.provider_photo_copies (provider_id, position, source_url, object_name, state, copied_at)
+      values ('a0a0a0a0-0000-4000-8000-0000000000a1', 1, 'https://example.test/old.webp', 'mk-test/copied-old.webp', 'copied', now() - interval '8 days'),
+             ('a0a0a0a0-0000-4000-8000-0000000000a1', 2, 'https://example.test/mixed.webp', 'mk-test/copied-mixed.webp', 'copied', now() - interval '8 days'),
+             ('a0a0a0a0-0000-4000-8000-0000000000a5', 1, 'https://example.test/mixed.webp', 'mk-test/copied-mixed.webp', 'copied', now() - interval '1 day')$x$;
+    if to_regclass('private.blocked_avatar_objects') is not null then
+      execute $x$insert into private.provider_photo_copies (provider_id, position, source_url, object_name, state, copied_at)
+        values ('a0a0a0a0-0000-4000-8000-0000000000a1', 3, 'https://example.test/blocked.webp', 'mk-test/blocked-original.webp', 'copied', now() - interval '8 days')$x$;
+    end if;
+    if public.storage_public_url() is null then
+      if exists (select 1 from private.media_sweep_hits() s where s.reason = 'copied_original') then
+        raise exception 'FAIL: no copied originals while the storage address is not set';
+      end if;
+    else
+      if not exists (select 1 from private.media_sweep_hits() s
+                     where s.bucket_id = 'avatars' and s.name = 'mk-test/copied-old.webp' and s.reason = 'copied_original') then
+        raise exception 'FAIL: the sweep keeps S6''s copied originals after 7 days';
+      end if;
+      if exists (select 1 from private.media_sweep_hits() s where s.bucket_id = 'avatars' and s.name = 'mk-test/copied-mixed.webp') then
+        raise exception 'FAIL: an original with a copy younger than 7 days is kept';
+      end if;
+      if to_regclass('private.blocked_avatar_objects') is not null
+         and ((select count(*) from private.media_sweep_hits() s where s.bucket_id = 'avatars' and s.name = 'mk-test/blocked-original.webp') <> 1
+              or not exists (select 1 from private.media_sweep_hits() s
+                             where s.bucket_id = 'avatars' and s.name = 'mk-test/blocked-original.webp' and s.reason = 'blocked')) then
+        raise exception 'FAIL: blocked wins when an original is both blocked and copied';
+      end if;
+      -- S6's order: copied originals come after every other reason in the list.
+      select max(l.n) filter (where l.reason <> 'copied_original'), min(l.n) filter (where l.reason = 'copied_original')
+        into v_last_other, v_first_copied
+      from public.svc_media_sweep_list(1000) with ordinality as l(bucket_id, name, reason, n);
+      if v_last_other > v_first_copied then
+        raise exception 'FAIL: copied originals are listed last';
+      end if;
+    end if;
   end if;
 end $$;
-
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
 select pg_temp.check(exists (select 1 from public.media where id = (select id from t_ids where k = 'p2')), 'approved product photo public');
