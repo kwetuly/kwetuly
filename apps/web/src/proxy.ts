@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { defaultLocale, hasLocale, type Locale } from '@/i18n/config';
 import { updateSession } from '@/lib/supabase/proxy';
 import { hasPreviewAccess, PREVIEW_COOKIE, siteClosed } from '@/lib/coming-soon';
+import { CURRENCY_COOKIE, CURRENCY_COOKIE_MAX_AGE, guessCurrency, parseCurrencyCookie } from '@/lib/currency-cookie';
 
 function preferredLocale(request: NextRequest): Locale {
   const saved = request.cookies.get('lang')?.value;
@@ -54,6 +55,15 @@ export async function proxy(request: NextRequest) {
   const response = NextResponse.next({ request });
   if (hasLocale(firstSegment)) {
     response.cookies.set('lang', firstSegment, { path: '/', maxAge: 60 * 60 * 24 * 365 });
+  }
+  // kw_cur (slice S49): the visitor's currency for the grey "about" estimate, set once from the
+  // country Vercel saw (else the browser language's region). A valid cookie, including the visitor's
+  // own "Show prices in" choice, is never overwritten. Display only; nothing is charged in it.
+  if (!parseCurrencyCookie(request.cookies.get(CURRENCY_COOKIE)?.value)) {
+    const currency = guessCurrency(request.headers.get('x-vercel-ip-country'), request.headers.get('accept-language'));
+    if (currency) {
+      response.cookies.set(CURRENCY_COOKIE, currency, { path: '/', maxAge: CURRENCY_COOKIE_MAX_AGE, sameSite: 'lax', secure: request.nextUrl.protocol === 'https:' });
+    }
   }
   return updateSession(request, response, adminOnly(request) ?? groupTripMissing(request));
 }
