@@ -213,6 +213,8 @@ export default function AccountScreen() {
       </Section>
 
       <ListGroup>
+        {/* The market is open to everyone; signed-in people find it in their own section above (QA M13). */}
+        {marketOn && !session && <ListRow icon={GLYPHS.store} title={marketText(locale).title} subtitle={marketText(locale).menuHint} onPress={() => router.push('/market' as Href)} />}
         <ListRow icon={GLYPHS.photos} title={t.moments.title} onPress={() => router.push('/moments')} />
         <ListRow icon={GLYPHS.handshake} title={t.partners.title} onPress={() => router.push('/partners')} />
         <ListRow icon={GLYPHS.globe} title={t.app.website} accessibilityRole="link" onPress={() => WebBrowser.openBrowserAsync(`${SITE_URL}/${locale}`)} />

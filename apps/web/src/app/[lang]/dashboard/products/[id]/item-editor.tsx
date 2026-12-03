@@ -99,7 +99,7 @@ export function ItemEditorForm({ item, locale, on, rentalsOn, canSubmit }: { ite
         <label className="block">
           <span className="label">{s.fields.region}</span>
           <select className="field" name="region" defaultValue={v.region}>
-            <option value="">{m.regionAll}</option>
+            <option value="">{s.fields.regionNone}</option>
             {REGIONS.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
         </label>

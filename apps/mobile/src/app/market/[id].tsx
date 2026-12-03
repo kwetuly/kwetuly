@@ -5,9 +5,10 @@ import { useQuery } from '@tanstack/react-query';
 import { fillText, itemDayPrice, itemPrice, limitTexts, marketText, reportReasons, variantPrice, type ReportErrorCode, type ReportReason } from '@kwetuly/shared';
 import { GLYPHS } from '@/components/glyph';
 import { PhotoGrid } from '@/components/photo-grid';
-import { Badge, Button, Card, ChipSelect, DetailRow, EmptyState, Field, FormMessage, HeaderIconButton, Muted, ScreenState, SectionTitle } from '@/components/ui';
+import { MarketGate } from '@/components/market-gate';
+import { Badge, Button, Card, ChipSelect, DetailRow, Field, FormMessage, HeaderIconButton, Muted, ScreenState, SectionTitle } from '@/components/ui';
 import { useProfile, useSession } from '@/lib/auth';
-import { useFeatureOn } from '@/lib/features';
+import { useFeatureOn, useSwitch } from '@/lib/features';
 import { useI18n } from '@/lib/i18n';
 import { askSeller, getMarketItem, reportItem } from '@/lib/market';
 import { useNeedsSetup, welcomeHref } from '@/lib/onboarding';
@@ -17,21 +18,25 @@ import { brand, colors, layout, space } from '@/theme';
 
 // One item (slice S13), like /market/[id] on the website: photos, price (per day and the seller's own
 // deposit text for rentals, with the line that Kwetuly holds no deposit), options, details, handover,
-// the seller, "Ask the seller" (this screen's one filled button) and "Report this item".
+// the seller, "Ask the seller" (this screen's one filled button; not on samples) and "Report this item".
 export default function MarketItemScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { t: d, locale } = useI18n();
   const { type, font } = useType();
   const t = marketText(locale);
-  const on = useFeatureOn('marketplace');
+  const market = useSwitch('marketplace');
+  const on = market.state === 'on';
   const rentalsOn = useFeatureOn('marketplace_rentals');
   const { session } = useSession();
   const profile = useProfile();
   const needsSetup = useNeedsSetup();
   const page = useQuery({ queryKey: ['market-item', id], queryFn: () => getMarketItem(id), enabled: !!id && on });
   const [variantId, setVariantId] = useState<string>('any');
-  const [name, setName] = useState(profile.data?.full_name ?? '');
-  const [contact, setContact] = useState(profile.data?.phone ?? session?.user.email ?? '');
+  // Null until the person types: then the profile's name and phone fill in once they load (QA M7).
+  const [typedName, setName] = useState<string | null>(null);
+  const [typedContact, setContact] = useState<string | null>(null);
+  const name = typedName ?? profile.data?.full_name ?? '';
+  const contact = typedContact ?? profile.data?.phone ?? session?.user.email ?? '';
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
@@ -39,17 +44,15 @@ export default function MarketItemScreen() {
   const [reason, setReason] = useState<ReportReason | null>(null);
   const [note, setNote] = useState('');
   const [reportResult, setReportResult] = useState<'sent' | ReportErrorCode | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
 
+  if (market.state !== 'on') return <MarketGate state={market.state} retry={market.retry} />;
   const p = page.data;
-  if (!on || !p || (p.item.listing_type === 'rent' && !rentalsOn)) {
+  if (!p || (p.item.listing_type === 'rent' && !rentalsOn)) {
     return (
       <>
         <Stack.Screen options={{ title: t.title }} />
-        {!on ? (
-          <View style={{ flex: 1, backgroundColor: colors.background, padding: layout.screenX }}><EmptyState glyph={GLYPHS.store} text={t.switchedOff} /></View>
-        ) : (
-          <ScreenState screen loading={page.isLoading} error={page.error} onRetry={() => page.refetch()} retryLabel={t.retry} empty emptyText={t.notShown} emptyAction={{ label: t.backToMarket, onPress: () => router.replace('/market' as Href) }} />
-        )}
+        <ScreenState screen loading={page.isLoading} error={page.error} onRetry={() => page.refetch()} retryLabel={t.retry} empty emptyText={t.notShown} emptyAction={{ label: t.backToMarket, onPress: () => router.replace('/market' as Href) }} />
       </>
     );
   }
@@ -60,6 +63,7 @@ export default function MarketItemScreen() {
   const stockLine = item.stock == null ? t.stockAsk : item.stock === 0 ? t.stockNone : fillText(t.stock, { n: item.stock });
   const handover = [item.pickup ? t.pickup : null, item.delivery ? t.delivery : null, item.delivery_note].filter(Boolean).join('. ');
   const sellerName = seller?.name ?? '';
+  const region = item.region ?? seller?.region ?? null;
 
   async function send() {
     if (!name.trim() || !contact.trim() || !text.trim()) return setMessage({ tone: 'error', text: t.askError });
@@ -77,8 +81,17 @@ export default function MarketItemScreen() {
 
   async function sendReport() {
     if (!reason) return setReportResult('reason');
-    const error = await reportItem(item.id, reason, note).catch(() => 'generic' as const);
+    setReportBusy(true);
+    const error = await reportItem(item, reason, note).catch(() => 'generic' as const);
+    setReportBusy(false);
     setReportResult(error ?? 'sent');
+  }
+
+  function cancelReport() {
+    setReporting(false);
+    setReason(null);
+    setNote('');
+    setReportResult(null);
   }
 
   return (
@@ -116,6 +129,7 @@ export default function MarketItemScreen() {
       {item.description ? <Text selectable style={type.callout}>{item.description}</Text> : null}
 
       <Card>
+        {region ? <DetailRow label={t.regionLabel} value={region} /> : null}
         {item.brand ? <DetailRow label={t.brand} value={item.brand} selectable /> : null}
         {item.condition_note ? <DetailRow label={t.conditionNote} value={item.condition_note} selectable /> : null}
         {handover ? <DetailRow label={t.handover} value={handover} /> : null}
@@ -139,9 +153,10 @@ export default function MarketItemScreen() {
         </Card>
       ) : null}
 
+      {item.is_sample ? null : (
       <Card>
         <SectionTitle>{t.askTitle}</SectionTitle>
-        <Muted>{item.is_sample ? t.askSample : fillText(t.askIntro, { name: sellerName })}</Muted>
+        <Muted>{fillText(t.askIntro, { name: sellerName })}</Muted>
         {variants.length > 0 ? (
           <ChipSelect label={t.variantPick} multiple={false} options={[{ value: 'any', label: t.variantAny }, ...variants.map((v) => ({ value: v.id, label: v.label }))]} selected={[variantId]} onChange={([v]) => setVariantId(v)} />
         ) : null}
@@ -151,12 +166,14 @@ export default function MarketItemScreen() {
         <FormMessage message={message} />
         <Button title={t.send} onPress={send} loading={busy} />
       </Card>
+      )}
 
       {!reporting ? (
         <Button title={t.report} variant="outline" size="md" onPress={() => setReporting(true)} />
       ) : !session ? (
         <Card>
           <Muted>{t.reportErrors.sign_in}</Muted>
+          {/* Sign-in goes back to this item when it is done. */}
           <Button title={d.nav.signIn} variant="outline" size="md" onPress={() => router.push('/sign-in')} />
         </Card>
       ) : reportResult === 'sent' ? (
@@ -169,8 +186,8 @@ export default function MarketItemScreen() {
           <Field label={t.noteLabel} value={note} onChangeText={setNote} multiline maxLength={500} />
           {reportResult ? <FormMessage message={{ tone: 'error', text: t.reportErrors[reportResult] }} /> : null}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-            <Button title={t.reportSend} variant="outline" size="md" onPress={sendReport} />
-            <Button title={t.reportCancel} variant="outline" size="md" onPress={() => setReporting(false)} />
+            <Button title={t.reportSend} variant="outline" size="md" onPress={sendReport} loading={reportBusy} disabled={reportBusy} />
+            <Button title={t.reportCancel} variant="outline" size="md" onPress={cancelReport} disabled={reportBusy} />
           </View>
         </Card>
       )}

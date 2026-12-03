@@ -10,6 +10,7 @@ import { updateTag } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
   MARKETPLACE_LIMITS,
+  PRODUCT_PHOTO_STATES,
   REGIONS,
   cleanSpecs,
   isMarketplaceCategory,
@@ -150,7 +151,7 @@ export async function saveItemState(_prev: EditorState, formData: FormData): Pro
     .eq('subject_kind', 'listing')
     .eq('subject_id', id)
     .eq('field', 'product')
-    .in('state', ['pending', 'checked', 'live']);
+    .in('state', [...PRODUCT_PHOTO_STATES]);
   if (!count) return keep('submit:photo', 'saved');
   const { error: sendError } = await supabase.from('listings').update({ status: 'pending' }).eq('id', id);
   if (sendError) return keep(errorParam(sendError.message), 'saved');

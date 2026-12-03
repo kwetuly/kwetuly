@@ -29,3 +29,15 @@ export function useFeatureOn(id: string): boolean {
   const { data } = useFeatures();
   return !!data && isFeatureOn(data, id);
 }
+
+export type SwitchState = 'loading' | 'error' | 'off' | 'on';
+
+/**
+ * A switch for screens that must not say "not open" while the switches are still loading or could not be
+ * read (S13, QA M6): 'loading', 'error' (offer Retry), 'off' or 'on'.
+ */
+export function useSwitch(id: string): { state: SwitchState; retry: () => void } {
+  const query = useFeatures();
+  const state: SwitchState = query.data ? (isFeatureOn(query.data, id) ? 'on' : 'off') : query.isError ? 'error' : 'loading';
+  return { state, retry: () => void query.refetch() };
+}

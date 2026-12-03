@@ -1,28 +1,33 @@
-import { useDeferredValue, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FlatList, Text, View } from 'react-native';
 import { Stack } from 'expo-router';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { MARKET_PAGE_SIZE, REGIONS, fillText, marketSearchText, marketSorts, marketText, marketplaceCategories, type ListingCondition, type ListingType, type MarketCurrency, type MarketFilters, type MarketSort, type MarketplaceCategory } from '@kwetuly/shared';
 import { GLYPHS } from '@/components/glyph';
 import { MarketCard } from '@/components/market-card';
-import { Button, Chip, ChipRow, ChipSelect, EmptyState, Field, Muted, ScreenState, SearchField } from '@/components/ui';
-import { useFeatureOn, useFeatures } from '@/lib/features';
+import { MarketGate } from '@/components/market-gate';
+import { Badge, Button, Chip, ChipRow, ChipSelect, Field, Muted, ScreenState, SearchField } from '@/components/ui';
+import { useFeatureOn, useSwitch } from '@/lib/features';
 import { useI18n } from '@/lib/i18n';
 import { listMarket } from '@/lib/market';
 import { useType } from '@/lib/use-type';
 import { colors, layout, radius, space } from '@/theme';
 
+const SEARCH_WAIT_MS = 400;
+const amount = (v: string) => (/^\d{1,12}$/.test(v.trim()) ? Number(v.trim()) : null);
+
 // The market (slice S13), like /market on the website: newest first or by price, 24 at a time, with
 // search, category chips and more filters in a panel. Never ranked across sellers by their own order.
+// Open to everyone, signed in or not. Search waits 400 ms after typing, and the last results stay on
+// screen while new ones load.
 export default function MarketScreen() {
   const { locale } = useI18n();
   const { type } = useType();
   const t = marketText(locale);
-  const features = useFeatures();
-  const on = useFeatureOn('marketplace');
+  const market = useSwitch('marketplace');
   const rentalsOn = useFeatureOn('marketplace_rentals');
   const [search, setSearch] = useState('');
-  const q = useDeferredValue(marketSearchText(search));
+  const [q, setQ] = useState('');
   const [category, setCategory] = useState<MarketplaceCategory | null>(null);
   const [listingType, setListingType] = useState<ListingType | null>(null);
   const [condition, setCondition] = useState<ListingCondition | null>(null);
@@ -32,21 +37,33 @@ export default function MarketScreen() {
   const [min, setMin] = useState('');
   const [max, setMax] = useState('');
   const [panel, setPanel] = useState(false);
-  const amount = (v: string) => (/^\d{1,12}$/.test(v.trim()) ? Number(v.trim()) : null);
-  const filters: Omit<MarketFilters, 'page'> = { type: rentalsOn ? listingType : null, condition, category, q, region, currency, min: amount(min), max: amount(max), sort };
+
+  useEffect(() => {
+    const timer = setTimeout(() => setQ(marketSearchText(search)), SEARCH_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // A reversed price range is swapped, as on the website.
+  const [lo, hi] = [amount(min), amount(max)];
+  const [priceMin, priceMax] = lo != null && hi != null && lo > hi ? [hi, lo] : [lo, hi];
+  const filters: Omit<MarketFilters, 'page'> = { type: rentalsOn ? listingType : null, condition, category, q, region, currency, min: priceMin, max: priceMax, sort };
 
   const query = useInfiniteQuery({
     queryKey: ['market', filters, rentalsOn],
     queryFn: ({ pageParam }) => listMarket({ ...filters, page: pageParam }, rentalsOn),
     initialPageParam: 1,
     getNextPageParam: (last, all) => (all.length * MARKET_PAGE_SIZE < last.total ? all.length + 1 : undefined),
-    enabled: on,
+    enabled: market.state === 'on',
+    placeholderData: keepPreviousData,
   });
   const items = query.data?.pages.flatMap((p) => p.items) ?? [];
   const total = query.data?.pages[0]?.total ?? 0;
-  const filtered = !!(q || category || listingType || condition || region || min || max);
+  // The category chips stay visible; the hint counts what is folded away in the panel.
+  const panelFiltered = !!((rentalsOn && listingType) || condition || region || min || max);
+  const filtered = !!(q || category || panelFiltered);
   const clear = () => {
     setSearch('');
+    setQ('');
     setCategory(null);
     setListingType(null);
     setCondition(null);
@@ -55,14 +72,7 @@ export default function MarketScreen() {
     setMax('');
   };
 
-  if (features.data && !on) {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.background, padding: layout.screenX }}>
-        <Stack.Screen options={{ title: t.title }} />
-        <EmptyState glyph={GLYPHS.store} text={t.switchedOff} />
-      </View>
-    );
-  }
+  if (market.state !== 'on') return <MarketGate state={market.state} retry={market.retry} />;
 
   const header = (
     <View style={{ gap: space.md, paddingBottom: space.md }}>
@@ -72,9 +82,10 @@ export default function MarketScreen() {
         <Chip label={t.allCategories} active={!category} onPress={() => setCategory(null)} />
         {marketplaceCategories.map((c) => <Chip key={c} label={t.categories[c]} active={category === c} onPress={() => setCategory(c)} />)}
       </ChipRow>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' }}>
         <Button title={t.filtersTitle} variant="outline" size="md" icon={GLYPHS.list} onPress={() => setPanel((x) => !x)} />
         {filtered && <Button title={t.clear} variant="outline" size="md" onPress={clear} />}
+        {panelFiltered && !panel && <Badge label={t.filtersActive} tone="gold" />}
       </View>
       {panel && (
         <View style={{ gap: space.md, padding: space.md, backgroundColor: colors.card, borderRadius: radius.card }}>
@@ -92,7 +103,7 @@ export default function MarketScreen() {
         </View>
       )}
       {query.data && items.length > 0 && (
-        <Text accessibilityLiveRegion="polite" style={type.meta}>{fillText(t.results, { n: total })}</Text>
+        <Text accessibilityLiveRegion="polite" style={type.meta}>{total === 1 ? t.resultsOne : fillText(t.results, { n: total })}</Text>
       )}
       {items.some((i) => i.is_sample) && <Muted>{t.sampleNote}</Muted>}
     </View>
@@ -102,7 +113,7 @@ export default function MarketScreen() {
     <>
       <Stack.Screen options={{ title: t.title }} />
       <FlatList
-        style={{ backgroundColor: colors.background }}
+        style={{ backgroundColor: colors.background, opacity: query.isPlaceholderData ? 0.6 : 1 }}
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{ padding: layout.screenX, paddingBottom: space.huge, gap: space.md }}
         columnWrapperStyle={{ gap: space.md }}
@@ -117,7 +128,7 @@ export default function MarketScreen() {
         ListHeaderComponent={header}
         ListEmptyComponent={
           <ScreenState
-            loading={query.isLoading || !features.data}
+            loading={query.isLoading}
             error={query.error}
             onRetry={() => query.refetch()}
             retryLabel={t.retry}

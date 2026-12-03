@@ -1,11 +1,20 @@
 import {
   LISTING_CARD_COLUMNS,
   LISTING_COLUMNS,
+  MARKETPLACE_LIMITS,
   MARKET_PAGE_SIZE,
   MEDIA_COLUMNS,
+  REGIONS,
   VARIANT_COLUMNS,
   cleanSpecs,
+  isFeatureOn,
+  isMarketplaceCategory,
   isRateLimited,
+  listingConditions,
+  listingTrim,
+  parseAmount,
+  parseStock,
+  specRowsProblem,
   itemEnquiryMessage,
   marketPriceColumn,
   mediaPublicUrl,
@@ -22,7 +31,9 @@ import {
   type MediaItem,
   type ReportErrorCode,
   type ReportReason,
+  type SellerInputError,
 } from '@kwetuly/shared';
+import { getFeatures } from './features';
 import type { ShownPhoto } from './profile-media';
 import { supabase } from './supabase';
 
@@ -125,9 +136,19 @@ export async function getMarketItem(id: string): Promise<ItemPage | null> {
   return { item, variants: (variants.data ?? []) as unknown as MarketVariant[], photos: legacy ? [legacy] : photos, seller: card?.seller ?? null };
 }
 
-/** "Ask the seller": an enquiry with the item (the database records its title and price). */
+/**
+ * The switches read again just before an enquiry or a report (security L3, QA L12): the market must be on,
+ * and rentals too for a rental. The database does not check these switches for enquiries and reports yet.
+ */
+async function switchesAllow(item: Pick<MarketItem, 'listing_type'>): Promise<boolean> {
+  const features = await getFeatures().catch(() => null);
+  return !!features && isFeatureOn(features, 'marketplace') && (item.listing_type !== 'rent' || isFeatureOn(features, 'marketplace_rentals'));
+}
+
+/** "Ask the seller": an enquiry with the item (the database records its title and price). Not for samples. */
 export async function askSeller(input: { page: ItemPage; variant: MarketVariant | null; userId?: string; name: string; contact: string; text: string }): Promise<'sent' | 'busy' | 'error'> {
   const { item } = input.page;
+  if (item.is_sample || !(await switchesAllow(item))) return 'error';
   const { error } = await supabase.from('leads').insert({
     listing_id: item.id,
     guide_id: item.guide_id,
@@ -142,7 +163,9 @@ export async function askSeller(input: { page: ItemPage; variant: MarketVariant 
   return isRateLimited(error) ? 'busy' : 'error';
 }
 
-export async function reportItem(listingId: string, reason: ReportReason, note: string): Promise<ReportErrorCode | null> {
+export async function reportItem(item: Pick<MarketItem, 'id' | 'listing_type'>, reason: ReportReason, note: string): Promise<ReportErrorCode | null> {
+  if (!(await switchesAllow(item))) return 'generic';
+  const listingId = item.id;
   const { error } = await supabase.rpc('report_content', { p_subject_kind: 'listing', p_subject_id: listingId, p_reason: reason, p_note: note.trim() || null });
   if (!error) return null;
   if (isRateLimited(error)) return 'rate_limited';
@@ -179,9 +202,15 @@ export async function listMyItems(sellers: MySeller[]): Promise<MyRow[]> {
 }
 
 export async function createItem(seller: MySeller, title: string, category: MarketplaceCategory, type: ListingType): Promise<string> {
+  const name = listingTrim(title);
+  if ([...name].length < MARKETPLACE_LIMITS.titleMin || [...name].length > MARKETPLACE_LIMITS.titleMax) throw new MarketError('input:title');
+  if (!isMarketplaceCategory(category)) throw new MarketError('input:category');
+  // The item starts in the seller's own region (QA M3), which the seller can change.
+  const base = await supabase.from(seller.kind === 'guide' ? 'guides' : 'providers').select('base_region').eq('id', seller.id).maybeSingle<{ base_region: string | null }>();
+  const region = base.data?.base_region && (REGIONS as readonly string[]).includes(base.data.base_region) ? base.data.base_region : null;
   const { data, error } = await supabase
     .from('listings')
-    .insert({ [seller.kind === 'guide' ? 'guide_id' : 'provider_id']: seller.id, title: title.trim(), category, listing_type: type, status: 'draft', is_published: false })
+    .insert({ [seller.kind === 'guide' ? 'guide_id' : 'provider_id']: seller.id, title: name, category, listing_type: type, region, status: 'draft', is_published: false })
     .select('id')
     .single<{ id: string }>();
   check(error);
@@ -190,8 +219,10 @@ export async function createItem(seller: MySeller, title: string, category: Mark
 
 export type MyItem = { item: MarketItem; reviewNote: string | null; variants: MarketVariant[]; photos: MediaItem[] };
 
-export async function getMyItem(id: string): Promise<MyItem | null> {
-  const [item, review, variants, photos] = await Promise.all([
+/** The seller's own item, or null when it is missing or belongs to someone else (security L4). */
+export async function getMyItem(id: string, userId: string): Promise<MyItem | null> {
+  const [sellers, item, review, variants, photos] = await Promise.all([
+    getMySellers(userId),
     supabase.from('listings').select(LISTING_COLUMNS).eq('id', id).maybeSingle(),
     supabase.rpc('listing_review', { p_id: id }).maybeSingle<{ review_note: string | null }>(),
     supabase.from('listing_variants').select(VARIANT_COLUMNS).eq('listing_id', id).order('sort_order').order('created_at'),
@@ -201,7 +232,9 @@ export async function getMyItem(id: string): Promise<MyItem | null> {
   check(variants.error);
   check(photos.error);
   if (!item.data) return null;
-  return { item: item.data as unknown as MarketItem, reviewNote: review.data?.review_note ?? null, variants: (variants.data ?? []) as unknown as MarketVariant[], photos: (photos.data ?? []) as MediaItem[] };
+  const own = item.data as unknown as MarketItem;
+  if (!sellers.some((x) => x.id === (x.kind === 'guide' ? own.guide_id : own.provider_id))) return null;
+  return { item: own, reviewNote: review.data?.review_note ?? null, variants: (variants.data ?? []) as unknown as MarketVariant[], photos: (photos.data ?? []) as MediaItem[] };
 }
 
 export type ItemForm = {
@@ -212,6 +245,7 @@ export type ItemForm = {
   condition: ListingCondition;
   condition_note: string;
   brand: string;
+  region: string;
   price_tzs: string;
   price_usd: string;
   price_per_day_tzs: string;
@@ -225,36 +259,41 @@ export type ItemForm = {
   specs: ListingSpec[];
 };
 
-const num = (v: string): number | null => {
-  const s = v.replace(/[\s,]/g, '');
-  if (!s) return null;
-  if (!/^\d{1,12}(\.\d{1,2})?$/.test(s)) throw new MarketError('marketplace:text_length');
-  return Number(s);
-};
 const opt = (v: string) => v.trim() || null;
+const inputError = (code: SellerInputError) => new MarketError(`input:${code}`);
 
+/** Saves the item. Each input mistake has its own code ('input:<SellerInputError>'), as on the website. */
 export async function saveItem(id: string, f: ItemForm): Promise<void> {
-  const specs = cleanSpecs(f.specs);
-  if (!specs) throw new MarketError('marketplace:text_length');
   const rent = f.listing_type === 'rent';
-  const stock = f.stock.trim() === '' ? null : /^\d{1,6}$/.test(f.stock.trim()) ? Number(f.stock.trim()) : Number.NaN;
-  if (Number.isNaN(stock)) throw new MarketError('marketplace:text_length');
+  const title = listingTrim(f.title);
+  const prices = {
+    price_tzs: parseAmount(f.price_tzs),
+    price_usd: parseAmount(f.price_usd),
+    price_per_day_tzs: rent ? parseAmount(f.price_per_day_tzs) : null,
+    price_per_day_usd: rent ? parseAmount(f.price_per_day_usd) : null,
+  };
+  const stock = parseStock(f.stock);
+  const specs = specRowsProblem(f.specs) ? null : cleanSpecs(f.specs);
+  if ([...title].length < MARKETPLACE_LIMITS.titleMin || [...title].length > MARKETPLACE_LIMITS.titleMax) throw inputError('title');
+  if (!isMarketplaceCategory(f.category)) throw inputError('category');
+  if (!listingConditions.includes(f.condition)) throw inputError('condition');
+  if (Object.values(prices).some((p) => Number.isNaN(p))) throw inputError('price');
+  if (Number.isNaN(stock)) throw inputError('stock');
+  if (!specs) throw inputError('spec_row');
   const { error } = await supabase
     .from('listings')
     .update({
-      title: f.title.trim(),
+      title,
       description: opt(f.description),
       category: f.category,
       listing_type: f.listing_type,
       condition: f.condition,
       condition_note: opt(f.condition_note),
       brand: opt(f.brand),
+      region: (REGIONS as readonly string[]).includes(f.region) ? f.region : null,
       specs,
       stock,
-      price_tzs: num(f.price_tzs),
-      price_usd: num(f.price_usd),
-      price_per_day_tzs: rent ? num(f.price_per_day_tzs) : null,
-      price_per_day_usd: rent ? num(f.price_per_day_usd) : null,
+      ...prices,
       price_note: opt(f.price_note),
       deposit_note: rent ? opt(f.deposit_note) : null,
       pickup: f.pickup,
@@ -285,15 +324,21 @@ export async function deleteItem(id: string, photos: MediaItem[]): Promise<void>
 }
 
 export async function addVariant(listingId: string, v: { label: string; size: string; colour: string; stock: string; price_tzs: string; price_usd: string; sort: number }): Promise<void> {
-  const stock = v.stock.trim() === '' ? null : /^\d{1,6}$/.test(v.stock.trim()) ? Number(v.stock.trim()) : Number.NaN;
-  if (!v.label.trim() || Number.isNaN(stock)) throw new MarketError('marketplace:text_length');
+  const label = listingTrim(v.label);
+  const size = listingTrim(v.size);
+  const colour = listingTrim(v.colour);
+  const stock = parseStock(v.stock);
+  const priceTzs = parseAmount(v.price_tzs);
+  const priceUsd = parseAmount(v.price_usd);
+  if (!label || [...label].length > MARKETPLACE_LIMITS.variantLabelMax || [...size].length > MARKETPLACE_LIMITS.variantOptionMax || [...colour].length > MARKETPLACE_LIMITS.variantOptionMax) throw inputError('variant_label');
+  if (Number.isNaN(stock) || Number.isNaN(priceTzs) || Number.isNaN(priceUsd)) throw inputError('variant_number');
   const { error } = await supabase.from('listing_variants').insert({
     listing_id: listingId,
-    label: v.label.trim(),
-    options: { ...(v.size.trim() ? { size: v.size.trim() } : {}), ...(v.colour.trim() ? { colour: v.colour.trim() } : {}) },
+    label,
+    options: { ...(size ? { size } : {}), ...(colour ? { colour } : {}) },
     stock,
-    price_tzs: num(v.price_tzs),
-    price_usd: num(v.price_usd),
+    price_tzs: priceTzs,
+    price_usd: priceUsd,
     sort_order: Math.min(1000, v.sort),
   });
   check(error);

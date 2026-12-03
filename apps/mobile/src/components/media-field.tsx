@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Modal, Platform, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { Image } from 'expo-image';
+import { useQuery } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import {
   UPLOAD_CONCURRENCY,
@@ -11,19 +12,20 @@ import {
   mediaPublicUrl,
   moveItem,
   remainingSlots,
+  uploadErrorText,
   uploadsText,
   type CropRect,
-  type MediaErrorCode,
   type MediaField as Field,
   type MediaItem,
   type MediaSubjectKind,
+  type UploadErrorCode,
   type UploadQueueState,
 } from '@kwetuly/shared';
 import { GLYPHS } from '@/components/glyph';
 import { Badge, Button, Card, FormMessage, Muted, Toggle } from '@/components/ui';
 import { TooThinPhotoError, cleanPhotoForUpload, type CleanUpload } from '@/lib/clean-photo';
 import { useI18n } from '@/lib/i18n';
-import { MediaError, finishUpload, putFile, removeMedia, reorderMedia, resumeUpload, startUpload } from '@/lib/media';
+import { MediaError, finishUpload, pendingPreviews, putFile, removeMedia, reorderMedia, resumeUpload, startUpload } from '@/lib/media';
 import { useType } from '@/lib/use-type';
 import { brand, colors, control, layout, media, radius, space } from '@/theme';
 
@@ -40,7 +42,7 @@ type QueueItem = {
   crop: CropRect | null;
   status: UploadQueueState;
   progress: number;
-  error: MediaErrorCode | null;
+  error: UploadErrorCode | null;
   photo?: CleanUpload;
   mediaId?: string;
   stored: { main: boolean; thumb: boolean };
@@ -68,6 +70,17 @@ export function MediaField({ field, subjectKind, subjectId, initial, onChanged }
   const single = spec.maxCount === 1;
   const [items, setItems] = useState<MediaItem[]>(() => [...initial].sort((a, b) => a.sort - b.sort));
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  // Product photos and their errors use the marketplace texts (S13, QA M5).
+  const errorText = (code: UploadErrorCode | null) => uploadErrorText(code ?? 'generic', field, locale);
+  // The seller's own photos that wait for review: short-lived signed links (QA M4).
+  const pendingIds = items.filter((i) => i.state === 'pending' && spec.bucket !== 'media').map((i) => i.id);
+  const previews = useQuery({
+    queryKey: ['pending-previews', pendingIds.join(',')],
+    queryFn: () => pendingPreviews(pendingIds),
+    enabled: pendingIds.length > 0,
+    staleTime: 4 * 60 * 1000,
+    refetchInterval: 4 * 60 * 1000,
+  });
   const [consent, setConsent] = useState(false);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -178,7 +191,7 @@ export function MediaField({ field, subjectKind, subjectId, initial, onChanged }
       setMessage({ tone: 'ok', text: t.orderSaved });
     } catch (error) {
       setItems(before);
-      setMessage({ tone: 'error', text: t.errors[error instanceof MediaError ? error.code : 'generic'] });
+      setMessage({ tone: 'error', text: errorText(error instanceof MediaError ? error.code : 'generic') });
     }
     setSaving(false);
   }
@@ -191,7 +204,7 @@ export function MediaField({ field, subjectKind, subjectId, initial, onChanged }
         setMessage({ tone: 'ok', text: t.removed });
         onChanged?.();
       } catch (error) {
-        setMessage({ tone: 'error', text: t.errors[error instanceof MediaError ? error.code : 'generic'] });
+        setMessage({ tone: 'error', text: errorText(error instanceof MediaError ? error.code : 'generic') });
       }
     });
   }
@@ -219,9 +232,9 @@ export function MediaField({ field, subjectKind, subjectId, initial, onChanged }
           {/* Cover shown as 2:1 on phones (the centre of the 3:1 photo). The box keeps its shape before the photo loads. */}
           <View style={{ aspectRatio: aspect, borderRadius: radius.media, borderCurve: 'continuous', overflow: 'hidden', backgroundColor: item.placeholder ?? colors.fill }}>
             {/* S13: approved product photos ('checked') are in the public bucket too. */}
-            {spec.bucket === 'media' || item.state === 'checked' ? (
+            {spec.bucket === 'media' || item.state === 'checked' || previews.data?.[item.id] ? (
               <Image
-                source={{ uri: mediaPublicUrl(SUPABASE_URL, single ? item.path : (item.thumb_path ?? item.path)) }}
+                source={{ uri: spec.bucket !== 'media' && item.state === 'pending' ? previews.data![item.id] : mediaPublicUrl(SUPABASE_URL, single ? item.path : (item.thumb_path ?? item.path)) }}
                 style={{ width: '100%', height: '100%' }}
                 contentFit="cover"
                 transition={150}
@@ -247,7 +260,7 @@ export function MediaField({ field, subjectKind, subjectId, initial, onChanged }
           <Image source={{ uri: item.asset.uri }} style={{ width: media.thumb, height: media.thumb, borderRadius: radius.media, backgroundColor: colors.fill }} contentFit="cover" />
           <View style={{ flex: 1, gap: space.xs }}>
             <Text accessibilityLiveRegion="polite" style={{ ...type.callout, color: item.status === 'failed' ? brand.danger : colors.label }}>
-              {item.status === 'failed' ? `${t.queue.failed}. ${item.error ? t.errors[item.error] : ''}` : fillText(t.queue[item.status], { percent: item.progress })}
+              {item.status === 'failed' ? `${t.queue.failed}. ${item.error ? errorText(item.error) : ''}` : fillText(t.queue[item.status], { percent: item.progress })}
             </Text>
             <View
               accessibilityRole="progressbar"
