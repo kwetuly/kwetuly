@@ -20,6 +20,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { getBusinessMedia, oldPhoto, oldPhotoLinks } from '@/lib/profile-media';
 import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, ProfileTabs } from '@/components/profile-header';
+import { SellerProducts, sellerItems } from '@/components/seller-products';
 
 export async function generateMetadata({ params }: PageProps<'/[lang]/businesses/[id]'>): Promise<Metadata> {
   const { id } = await params;
@@ -57,7 +58,9 @@ async function Content({ params, searchParams, t, locale }: PageProps<'/[lang]/b
   const isShop = ORDER_TYPES.includes(business.business_type);
   // Cover and gallery (slice S6). The media photos are read with either layout, so a photo copied into
   // `media` still shows (and a removed one never does) when feature.cover_gallery is off.
-  const [galleryOn, user] = await Promise.all([featureOn('cover_gallery'), getCurrentUser()]);
+  const [galleryOn, user, marketOn, rentalsOn] = await Promise.all([featureOn('cover_gallery'), getCurrentUser(), featureOn('marketplace'), featureOn('marketplace_rentals')]);
+  // The seller's Products (slice S13), while feature.marketplace is on.
+  const products = marketOn ? await sellerItems('provider', business.id, locale, rentalsOn) : [];
   const media = await getBusinessMedia(business.id, business.photos, business.is_sample);
   // The main photo's link is rebuilt from its object name too (security N2).
   const mainPhoto = oldPhotoLinks([business.photo_url], business.is_sample)[0] ?? null;
@@ -68,7 +71,7 @@ async function Content({ params, searchParams, t, locale }: PageProps<'/[lang]/b
   const cg = coverGalleryText(locale);
   const kindLine = BUSINESS_TYPES.find((b) => b.id === business.business_type)?.[locale];
   const place = [business.location, business.base_region].filter(Boolean).join(', ');
-  const tabs = [{ id: 'about', label: cg.tabs.about }, ...(media.gallery.length ? [{ id: 'photos', label: cg.tabs.photos }] : [])];
+  const tabs = [{ id: 'about', label: cg.tabs.about }, ...(products?.length !== 0 ? [{ id: 'products', label: cg.tabs.products }] : []), ...(media.gallery.length ? [{ id: 'photos', label: cg.tabs.photos }] : [])];
   const photoProps = {
     name: business.business_name,
     locale,
@@ -129,8 +132,9 @@ async function Content({ params, searchParams, t, locale }: PageProps<'/[lang]/b
             {bt.website}: <span className="break-all font-normal">{website.host}</span> <ExternalLink className="size-4" aria-hidden />
           </a>
         )}
-        {/* Sample businesses only (security finding F1). */}
-        {business.is_sample && (
+        {marketOn && <SellerProducts items={products} locale={locale} />}
+        {/* Sample businesses only (security finding F1); with the market on, their items are in Products. */}
+        {business.is_sample && !marketOn && (
           <Suspense fallback={<div className="mt-8 h-40 animate-pulse rounded-[5px] bg-surface" aria-hidden />}>
             <SampleOffer providerId={business.id} sampleLabel={t.extras.sampleBadge} locale={locale} />
           </Suspense>

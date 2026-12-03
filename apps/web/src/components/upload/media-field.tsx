@@ -144,7 +144,8 @@ export function MediaField({ field, subjectKind, subjectId, initial, locale, sup
                 className="space-y-2"
               >
                 <div className="relative overflow-hidden rounded-[5px] border border-line" style={{ aspectRatio: `${aspect}`, backgroundColor: item.placeholder ?? '#eeece7' }}>
-                  {spec.bucket === 'media' && (
+                  {/* S13: approved product photos ('checked') are in the public bucket too. */}
+                  {(spec.bucket === 'media' || item.state === 'checked') && (
                     <Image
                       src={mediaPublicUrl(supabaseUrl, single ? item.path : (item.thumb_path ?? item.path))}
                       alt={field === 'cover' ? t.coverAlt : field === 'avatar' ? t.avatarAlt : fillText(t.photoAlt, { n: index + 1 })}

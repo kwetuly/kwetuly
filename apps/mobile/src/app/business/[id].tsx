@@ -10,6 +10,7 @@ import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
 import { oldPhoto, oldPhotoLinks, useProfileMedia } from '@/lib/profile-media';
 import { GLYPHS } from '@/components/glyph';
 import { PhotoCredits, SampleOffer } from '@/components/sample-offer';
+import { SellerProducts, useSellerProducts } from '@/components/seller-products';
 import { Avatar, Button, Card, Chip, Field, FormMessage, Muted, ScreenState, SectionTitle } from '@/components/ui';
 import { useProfile, useSession } from '@/lib/auth';
 import { askBusiness, getBusiness } from '@/lib/businesses';
@@ -46,7 +47,9 @@ export default function BusinessScreen() {
   // Cover, gallery and tabs (slice S6) while feature.cover_gallery is on. The photos are read with either
   // look, so a photo copied into `media` still shows (and a removed one never does) when it is off.
   const { on: galleryOn, media: gallery } = useProfileMedia('provider', b?.id, b?.photos ?? [], !!b?.is_sample);
-  const [tab, setTab] = useState<'about' | 'photos'>('about');
+  const [tab, setTab] = useState<'about' | 'products' | 'photos'>('about');
+  // The business's Products (slice S13), while feature.marketplace is on.
+  const products = useSellerProducts('provider', b?.id);
   if (!b) return <ScreenState screen loading={business.isLoading} error={business.error} onRetry={() => business.refetch()} empty emptyText={t.ux.notFoundTitle} />;
   const isShop = ORDER_TYPES.includes(b.business_type);
   // Old look: the main photo, then the gallery, as before.
@@ -56,7 +59,11 @@ export default function BusinessScreen() {
   const cover = gallery.cover ?? (mainPhoto ? oldPhoto(mainPhoto) : null);
   const cg = coverGalleryText(locale);
   const tabs = galleryOn
-    ? [{ id: 'about' as const, label: cg.tabs.about }, ...(gallery.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : [])]
+    ? [
+        { id: 'about' as const, label: cg.tabs.about },
+        ...(products.shown ? [{ id: 'products' as const, label: cg.tabs.products }] : []),
+        ...(gallery.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : []),
+      ]
     : [];
   const shownTab = tabs.some((x) => x.id === tab) ? tab : 'about';
 
@@ -92,6 +99,7 @@ export default function BusinessScreen() {
           </ProfileHeader>
           <SegmentedTabs label={cg.tabsLabel} tabs={tabs} value={shownTab} onChange={setTab} />
           {shownTab === 'photos' && <PhotoGrid photos={gallery.gallery} name={b.business_name} />}
+          {shownTab === 'products' && <SellerProducts query={products} />}
         </>
       ) : (
       <View style={{ gap: space.xs }}>
@@ -131,7 +139,8 @@ export default function BusinessScreen() {
       {b.story && <Text selectable style={type.callout}>{b.story}</Text>}
       {b.website && <Button title={bt.website} variant="outline" size="md" icon={GLYPHS.globe} onPress={() => openExternal(b.website, { inApp: true })} />}
       {/* Sample businesses only (security finding F1). */}
-      {b.is_sample && <SampleOffer providerId={b.id} />}
+      {b.is_sample && !products.on && <SampleOffer providerId={b.id} />}
+      {!galleryOn && products.shown && <SellerProducts query={products} />}
       </>
       )}
 

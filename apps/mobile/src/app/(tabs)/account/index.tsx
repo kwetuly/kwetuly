@@ -4,7 +4,7 @@ import { Stack, router, type Href } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { openExternal } from '@/lib/open-external';
 import { useQuery } from '@tanstack/react-query';
-import { CALL_TOPICS, LOCALES, LOCALE_NAMES, isReservableType, reservationInboxText, reservationText, reserveText, verificationText } from '@kwetuly/shared';
+import { CALL_TOPICS, LOCALES, LOCALE_NAMES, isReservableType, marketSellerText, marketText, reservationInboxText, reservationText, reserveText, verificationText } from '@kwetuly/shared';
 import { ConnectedSignIns } from '@/components/connected-sign-ins';
 import { SignInPrompt } from '@/components/sign-in-prompt';
 import { GLYPHS } from '@/components/glyph';
@@ -12,6 +12,7 @@ import { Badge, Button, Card, Chip, IconSquare, ListGroup, ListRow, MetaItems, M
 import { useCanOffer } from '@/hooks/use-can-offer';
 import { getMyGuide, listMyCalls } from '@/lib/api-more';
 import { useProfile, useSession } from '@/lib/auth';
+import { useFeatureOn } from '@/lib/features';
 import { useI18n } from '@/lib/i18n';
 import { welcomeHref } from '@/lib/onboarding';
 import { getMyBusiness } from '@/lib/businesses';
@@ -38,6 +39,8 @@ export default function AccountScreen() {
   const myBusiness = useQuery({ queryKey: ['my-business', userId], queryFn: () => getMyBusiness(userId!), enabled: !!userId && isBusiness });
   const reservable = isReservableType(myBusiness.data?.business_type);
   const [push, setPush] = useState<PushState | null>(null);
+  // The market and the seller's items (slice S13), while feature.marketplace is on.
+  const marketOn = useFeatureOn('marketplace');
 
   useEffect(() => {
     if (userId) registerForPush(false).then(setPush);
@@ -95,6 +98,17 @@ export default function AccountScreen() {
                 <ListRow icon={GLYPHS.people} title={t.jobs.handoverTab} onPress={() => router.push({ pathname: '/jobs-post', params: { kind: 'handover' } })} />
                 <ListRow icon={GLYPHS.calendarAdd} title={t.groups.start} onPress={() => router.push('/group-trip/new')} />
                 <ListRow icon={GLYPHS.handshake} title={t.partners.applyTitle} onPress={() => router.push('/partners')} />
+              </ListGroup>
+            </Section>
+          )}
+
+          {marketOn && (
+            <Section title={marketText(locale).title}>
+              <ListGroup>
+                <ListRow icon={GLYPHS.store} title={marketText(locale).title} subtitle={marketText(locale).menuHint} onPress={() => router.push('/market' as Href)} />
+                {(myGuide || isBusiness) && (
+                  <ListRow icon={GLYPHS.write} title={marketSellerText(locale).title} subtitle={marketSellerText(locale).menuHint} onPress={() => router.push('/my-products' as Href)} />
+                )}
               </ListGroup>
             </Section>
           )}

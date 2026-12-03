@@ -218,7 +218,8 @@ export function MediaField({ field, subjectKind, subjectId, initial, onChanged }
         <View key={item.id} style={{ gap: space.sm }}>
           {/* Cover shown as 2:1 on phones (the centre of the 3:1 photo). The box keeps its shape before the photo loads. */}
           <View style={{ aspectRatio: aspect, borderRadius: radius.media, borderCurve: 'continuous', overflow: 'hidden', backgroundColor: item.placeholder ?? colors.fill }}>
-            {spec.bucket === 'media' ? (
+            {/* S13: approved product photos ('checked') are in the public bucket too. */}
+            {spec.bucket === 'media' || item.state === 'checked' ? (
               <Image
                 source={{ uri: mediaPublicUrl(SUPABASE_URL, single ? item.path : (item.thumb_path ?? item.path)) }}
                 style={{ width: '100%', height: '100%' }}

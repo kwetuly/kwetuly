@@ -35,6 +35,7 @@ import { featureOn } from '@/lib/features';
 import { getGuideMedia, type ProfileMedia } from '@/lib/profile-media';
 import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, ProfileTabs } from '@/components/profile-header';
+import { SellerProducts, sellerItems } from '@/components/seller-products';
 
 export async function generateMetadata({ params }: PageProps<'/[lang]/guides/[slug]'>): Promise<Metadata> {
   const { slug } = await params;
@@ -83,7 +84,9 @@ async function Profile({
   const { slug } = await params;
   const guide = await getGuideBySlug(slug);
   if (!guide) notFound();
-  const [status, packages, user, linkRow, linksOn, galleryOn] = await Promise.all([searchParams, getGuidePackages(guide.id), getCurrentUser(), getGuideLinks(guide.id), profileLinksOn(), featureOn('cover_gallery')]);
+  const [status, packages, user, linkRow, linksOn, galleryOn, marketOn, rentalsOn] = await Promise.all([searchParams, getGuidePackages(guide.id), getCurrentUser(), getGuideLinks(guide.id), profileLinksOn(), featureOn('cover_gallery'), featureOn('marketplace'), featureOn('marketplace_rentals')]);
+  // The guide's Products (slice S13), while feature.marketplace is on.
+  const products = marketOn ? await sellerItems('guide', guide.id, locale, rentalsOn) : [];
   // Cover and gallery (slice S6), only while feature.cover_gallery is on.
   const media: ProfileMedia = galleryOn ? await getGuideMedia(guide.id) : { cover: null, gallery: [] };
   const cg = coverGalleryText(locale);
@@ -97,6 +100,7 @@ async function Profile({
   const tabs = !galleryOn ? [] : [
     { id: 'about', label: cg.tabs.about },
     ...(packages.length > 0 ? [{ id: 'packages', label: cg.tabs.trips }] : []),
+    ...(products?.length !== 0 ? [{ id: 'products', label: cg.tabs.products }] : []),
     ...(media.gallery.length > 0 ? [{ id: 'photos', label: cg.tabs.photos }] : []),
     ...(!guide.is_sample && guide.rating_count > 0 ? [{ id: 'reviews', label: cg.tabs.reviews }] : []),
   ];
@@ -238,6 +242,8 @@ async function Profile({
         )}
 
         <GuidePackages packages={packages} guideName={guide.display_name} sample={guide.is_sample} t={t} locale={locale} />
+
+        {marketOn && <SellerProducts items={products} locale={locale} />}
 
         {media.gallery.length > 0 && (
           <section id="photos" className="mt-8 scroll-mt-32">

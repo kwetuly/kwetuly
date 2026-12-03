@@ -19,6 +19,7 @@ import { ProfileLinks, ProfileWebsite } from '@/components/profile-links';
 import { getGuideLinks, profileLinksOn } from '@/lib/profile-links';
 import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
 import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
+import { SellerProducts, useSellerProducts } from '@/components/seller-products';
 import { useProfileMedia } from '@/lib/profile-media';
 
 import { EVENTS, GUIDE_LINK_KINDS, coverGalleryText, fillText, SWITCHED_GUIDE_LINK_KINDS, formatUsd, guideChecks, hasIdAndLicenceCheck, shownProfileLinks } from '@kwetuly/shared';
@@ -55,7 +56,9 @@ export default function GuideScreen() {
   const [opening, setOpening] = useState(false);
   // Cover, gallery and tabs (slice S6) while feature.cover_gallery is on; otherwise the old screen.
   const { on: galleryOn, media } = useProfileMedia('guide', guide.data?.id);
-  const [tab, setTab] = useState<'about' | 'photos' | 'reviews'>('about');
+  const [tab, setTab] = useState<'about' | 'products' | 'photos' | 'reviews'>('about');
+  // The guide's Products (slice S13), while feature.marketplace is on.
+  const products = useSellerProducts('guide', guide.data?.id);
   const guideSlug = guide.data?.slug;
   useEffect(() => {
     if (guideSlug) track(EVENTS.guideViewed, { guide: guideSlug, locale });
@@ -107,6 +110,7 @@ export default function GuideScreen() {
   const tabs = galleryOn
     ? [
         { id: 'about' as const, label: cg.tabs.about },
+        ...(products.shown ? [{ id: 'products' as const, label: cg.tabs.products }] : []),
         ...(media.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : []),
         ...((reviews.data?.length ?? 0) > 0 ? [{ id: 'reviews' as const, label: cg.tabs.reviews }] : []),
       ]
@@ -180,6 +184,12 @@ export default function GuideScreen() {
       </Card>
 
       <SegmentedTabs label={cg.tabsLabel} tabs={tabs} value={shownTab} onChange={setTab} />
+
+      {(shownTab === 'products' || (!galleryOn && products.shown)) && (
+        <Card>
+          <SellerProducts query={products} />
+        </Card>
+      )}
 
       {shownTab === 'photos' && (
         <Card>
