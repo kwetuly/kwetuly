@@ -79,6 +79,8 @@ export async function saveBusiness(formData: FormData) {
   if (isDisplayNameReservedError(saved.error)) redirect(`${back}?business_error=name#business`);
   // The database's own website rules (private.guard_provider_website): say the website is not allowed.
   if (saved.error?.message?.includes('website_not_allowed')) redirect(`${back}?business_error=link_website_refused#business`);
+  // S6: the database refused a photo link (not the owner's own upload, or one Kwetuly removed).
+  if (saved.error?.message?.includes('photo_not_allowed')) redirect(`${back}?business_error=photo_not_allowed#business`);
   if (saved.error || !saved.data) redirect(`${back}?business_error=save#business`);
 
   // WhatsApp number and licence stay private: only the owner and Kwetuly can read them.

@@ -6,6 +6,7 @@ import { StepProgress } from '@/components/step-progress';
 import { BookingLinkEntry } from './booking-link/entry';
 import { ProfileLinksEntry } from './links/entry';
 import { PhotosEntry } from './photos/entry';
+import { ProductsEntry } from './products/entry';
 import { CalendarCheck, Circle, CircleCheck, FileCheck2, ShieldCheck } from 'lucide-react';
 import { getDictionary, getLocale, type Dictionary } from '@/i18n/dictionaries';
 import type { Locale } from '@/i18n/config';
@@ -102,6 +103,7 @@ async function DashboardForRole({ t, locale, searchParams }: { t: Dictionary; lo
       <BusinessListing t={t} locale={locale} user={user} status={params} embedded={embedded} />
       {/* Under a guide's overview the guide already has this line (the same page covers both). */}
       {!embedded && <ProfileLinksEntry locale={locale} business />}
+      {!embedded && <ProductsEntry locale={locale} />}
       <div className="mt-12">
         <BusinessDashboard t={t} locale={locale} user={user} />
       </div>
@@ -427,6 +429,7 @@ async function GuideEditor({
       )}
       {guide && <BookingLinkEntry locale={locale} />}
       {guide && <PhotosEntry locale={locale} />}
+      {guide && <ProductsEntry locale={locale} />}
       {guide && <ProfileLinksEntry locale={locale} />}
       {guide && <GuideReferral approved={guide.verification_status === 'approved'} t={t} locale={locale} />}
       <ProfileStrength guide={guide} details={details} t={t} />

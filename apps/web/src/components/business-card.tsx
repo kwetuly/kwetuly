@@ -1,7 +1,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { BadgeCheck, MapPin } from 'lucide-react';
-import { BADGE_CHECKS, BUSINESS_TYPES, hasValidBadge, type Business } from '@kwetuly/shared';
+import { BADGE_CHECKS, BUSINESS_TYPES, hasValidBadge, shownOldPhotos, type Business } from '@kwetuly/shared';
 import type { Dictionary } from '@/i18n/dictionaries';
 import type { Locale } from '@/i18n/config';
 
@@ -58,10 +58,12 @@ export function BusinessBadge({ business, t, locale, today, full }: { business: 
 }
 
 export function BusinessCard({ business, t, locale, today }: { business: Business; t: Dictionary; locale: Locale; today: string }) {
+  // Old main photo links only in the exact form, rebuilt at this project's address (S6 N2).
+  const photo = shownOldPhotos([business.photo_url], process.env.NEXT_PUBLIC_SUPABASE_URL!, business.is_sample)[0];
   return (
     <Link href={`/${locale}/businesses/${business.id}`} className="card flex gap-4 hover:border-leaf">
-      {business.photo_url && (
-        <Image src={business.photo_url} alt="" width={96} height={96} className="size-20 shrink-0 rounded-[5px] object-cover" />
+      {photo && (
+        <Image src={photo} alt="" width={96} height={96} className="size-20 shrink-0 rounded-[5px] object-cover" />
       )}
       <span className="min-w-0 flex-1">
         <span className="text-xs font-semibold text-leaf-dark">{BUSINESS_TYPES.find((b) => b.id === business.business_type)?.[locale]}</span>

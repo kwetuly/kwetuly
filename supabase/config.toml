@@ -24,3 +24,8 @@ verify_jwt = false
 [functions.media-finish]
 # Called with the signed-in person's token; the gateway checks it, and the function checks it again.
 verify_jwt = true
+
+[functions.media-copy-provider-photos]
+# Started by an admin from /admin/photos with the admin's own token; the gateway checks it, and the
+# function checks again that the caller is an admin with a two-step session.
+verify_jwt = true

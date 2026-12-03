@@ -3,7 +3,7 @@ import { Plus_Jakarta_Sans } from 'next/font/google';
 import { Suspense } from 'react';
 import Link from 'next/link';
 import '../globals.css';
-import { MENU, menuFor } from '@kwetuly/shared';
+import { MENU, isFeatureOn, marketText, menuFor } from '@kwetuly/shared';
 import { LOCALE_TAGS, locales, ogLocales } from '@/i18n/config';
 import { getDictionary, getLocale } from '@/i18n/dictionaries';
 import { AuthLinks, MenuAccount } from '@/components/auth-links';
@@ -126,6 +126,12 @@ export default async function RootLayout({ children }: LayoutProps<'/[lang]'>) {
             <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-5 text-xs text-white/90">
               <p>© 2026 Kwetuly. {t.footer.rights} · Photos: Unsplash photographers</p>
               <ul className="flex flex-wrap gap-x-4 gap-y-2">
+                {/* The market (slice S13), while feature.marketplace is on. */}
+                {isFeatureOn(features, 'marketplace') && (
+                  <li>
+                    <Link href={`/${locale}/market`} className="underline-offset-2 hover:text-white hover:underline">{marketText(locale).title}</Link>
+                  </li>
+                )}
                 <li>
                   <Link href={`/${locale}/privacy`} className="underline-offset-2 hover:text-white hover:underline">{t.legal.privacy}</Link>
                 </li>

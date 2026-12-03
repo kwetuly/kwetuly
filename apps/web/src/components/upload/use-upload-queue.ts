@@ -4,7 +4,7 @@
 // with a progress bar (XHR to a signed upload URL), two at a time; a failed file keeps its place and
 // "Try again" picks up where it stopped (an already stored file is not sent twice).
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { UPLOAD_CONCURRENCY, UPLOAD_SPECS, type CropRect, type MediaErrorCode, type MediaField, type MediaItem, type MediaSubjectKind, type UploadQueueState } from '@kwetuly/shared';
+import { UPLOAD_CONCURRENCY, UPLOAD_SPECS, type CropRect, type MediaField, type UploadErrorCode, type MediaItem, type MediaSubjectKind, type UploadQueueState } from '@kwetuly/shared';
 import { DecodeError, TooThinError, encodeImage, type EncodedImage } from '@/lib/image-encode';
 import { finishUpload, removeMedia, resumeUpload, startUpload } from '@/lib/media';
 
@@ -18,7 +18,7 @@ export type QueueItem = {
   status: UploadQueueState;
   /** 0 to 100 */
   progress: number;
-  error: MediaErrorCode | null;
+  error: UploadErrorCode | null;
   encoded?: EncodedImage;
   mediaId?: string;
   /** Which of the two files are already stored. */
@@ -108,7 +108,7 @@ export function useUploadQueue({ field, subjectKind, subjectId, onDone }: { fiel
         setItems((list) => list.filter((i) => i.key !== item.key));
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
-        const code: MediaErrorCode = error instanceof TooThinError ? 'too_thin' : error instanceof DecodeError ? 'decode' : message === 'network' ? 'network' : ((message.replace(/^media:/, '') || 'generic') as MediaErrorCode);
+        const code: UploadErrorCode = error instanceof TooThinError ? 'too_thin' : error instanceof DecodeError ? 'decode' : message === 'network' ? 'network' : ((message.replace(/^media:/, '') || 'generic') as UploadErrorCode);
         patch(item.key, { status: 'failed', error: code });
       } finally {
         running.current.delete(item.key);

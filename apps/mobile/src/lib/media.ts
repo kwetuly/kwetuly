@@ -4,9 +4,10 @@ import {
   MEDIA_STAGING_BUCKET,
   PHOTO_CONSENT_VERSION,
   UPLOAD_SPECS,
-  mediaErrorCode,
   mediaErrorCodes,
+  uploadErrorCode,
   type MediaErrorCode,
+  type UploadErrorCode,
   type MediaField,
   type MediaItem,
   type MediaSubjectKind,
@@ -20,13 +21,14 @@ import { supabase } from './supabase';
 // then publishes the photo (security review M1).
 
 export class MediaError extends Error {
-  constructor(public code: MediaErrorCode) {
+  /** Product photos also carry the marketplace codes (S13), shown with the marketplace texts. */
+  constructor(public code: UploadErrorCode) {
     super(code);
   }
 }
 
 const fail = (message: string | null | undefined): never => {
-  throw new MediaError(mediaErrorCode(message));
+  throw new MediaError(uploadErrorCode(message));
 };
 
 export async function loadMedia(subjectKind: MediaSubjectKind, subjectId: string, fields: MediaField[]): Promise<MediaItem[]> {
@@ -116,6 +118,24 @@ export async function finishUpload(id: string): Promise<{ item: MediaItem; repla
   return { item: row!, replaced: result.replaced ?? [] };
 }
 
+/**
+ * Short-lived signed links (5 minutes) to the seller's own product photos that wait for review in the
+ * private `media-pending` bucket (S13, QA M4). Row level security returns only the caller's own rows.
+ */
+export async function pendingPreviews(ids: string[]): Promise<Record<string, string>> {
+  if (!ids.length) return {};
+  const { data } = await supabase.from('media').select('id, path, thumb_path').in('id', ids.slice(0, 20)).eq('field', 'product').eq('state', 'pending');
+  const rows = (data ?? []) as { id: string; path: string; thumb_path: string | null }[];
+  if (!rows.length) return {};
+  const signed = await supabase.storage.from('media-pending').createSignedUrls(rows.map((r) => r.thumb_path ?? r.path), 300);
+  const out: Record<string, string> = {};
+  rows.forEach((r, i) => {
+    const url = signed.data?.[i]?.signedUrl;
+    if (url) out[r.id] = url;
+  });
+  return out;
+}
+
 export async function reorderMedia(subjectKind: MediaSubjectKind, subjectId: string, field: MediaField, ids: string[]) {
   const { error } = await supabase.rpc('reorder_media', { p_subject_kind: subjectKind, p_subject_id: subjectId, p_field: field, p_ids: ids });
   if (error) fail(error.message);
@@ -126,4 +146,8 @@ export async function removeMedia(id: string) {
   if (error || !data) fail(error?.message);
   await removeFiles(data!.bucket, data!.paths);
   await removeFiles(data!.staging, data!.paths);
+  // S6 (N3): a photo copied from the old business photos also loses its blocked original in `avatars`
+  // (null for every other photo). If this fails, the hourly media sweep deletes it.
+  const { data: original } = await supabase.rpc('my_media_original', { p_id: id });
+  if (typeof original === 'string' && original) await removeFiles('avatars', [original]);
 }

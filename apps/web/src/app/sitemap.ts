@@ -5,6 +5,7 @@ import { listGuides } from '@/lib/guides';
 import { listOperators, listPlaces, listTours } from '@/lib/trips';
 import { listGroupTrips } from '@/lib/groups';
 import { INDEXING_ON, SITE_URL } from '@/lib/site';
+import { featureOn } from '@/lib/features';
 
 // Every public page in every language: home, sections, menu pages, published trips and public guides.
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -20,6 +21,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       if (!item.href) paths.add(`/${section.slug}/${item.slug}`);
     }
   }
+  // The market (slice S13) while feature.marketplace is on; items are found from it.
+  if (await featureOn('marketplace')) paths.add('/market');
   for (const trip of trips) paths.add(`/tours/${trip.slug}`);
   for (const place of places) paths.add(`/places/${place.slug}`);
   for (const operator of operators) paths.add(`/operators/${operator.slug}`);

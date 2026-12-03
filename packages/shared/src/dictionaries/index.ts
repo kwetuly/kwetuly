@@ -35,3 +35,5 @@ export { lipaAdminText, type LipaAdminText } from './lipa-admin';
 export { guideProgressText, guideProgressLine, type GuideProgressText } from './guide-progress';
 export * from './profile-links';
 export { uploadsText, type UploadsText, type UploadQueueState } from './uploads';
+export { coverGalleryOwnerText, coverGalleryText, type CoverGalleryOwnerText, type CoverGalleryText } from './cover-gallery';
+export { marketText, marketSellerText, marketAdminText, marketErrorText, marketSellerErrorText, uploadErrorText, type MarketText, type MarketSellerText, type MarketAdminText } from './marketplace-screens';

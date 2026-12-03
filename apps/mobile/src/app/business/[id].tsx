@@ -3,11 +3,15 @@ import { ScrollView, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams, router, type Href } from 'expo-router';
 import { Image } from 'expo-image';
 import { useQuery } from '@tanstack/react-query';
-import { BUSINESS_TYPES, ORDER_TYPES, isReservableType, orderMessage, reserveText, type OrderMode } from '@kwetuly/shared';
+import { BUSINESS_TYPES, ORDER_TYPES, coverGalleryText, fillText, isReservableType, orderMessage, reserveText, type OrderMode } from '@kwetuly/shared';
 import { BusinessBadge } from '@/components/business-card';
+import { CoverPhoto, PhotoGrid } from '@/components/photo-grid';
+import { ProfileHeader, SegmentedTabs } from '@/components/profile-header';
+import { oldPhoto, oldPhotoLinks, useProfileMedia } from '@/lib/profile-media';
 import { GLYPHS } from '@/components/glyph';
 import { PhotoCredits, SampleOffer } from '@/components/sample-offer';
-import { Button, Card, Chip, Field, FormMessage, Muted, ScreenState, SectionTitle } from '@/components/ui';
+import { SellerProducts, useSellerProducts } from '@/components/seller-products';
+import { Avatar, Button, Card, Chip, Field, FormMessage, Muted, ScreenState, SectionTitle } from '@/components/ui';
 import { useProfile, useSession } from '@/lib/auth';
 import { askBusiness, getBusiness } from '@/lib/businesses';
 import { useI18n } from '@/lib/i18n';
@@ -40,9 +44,28 @@ export default function BusinessScreen() {
   const reservable = !!b && !b.is_sample && isReservableType(b.business_type);
   const entry = useQuery({ queryKey: ['reservation-entry', id], queryFn: () => reservationEntry(id), enabled: reservable });
   const needsSetup = useNeedsSetup();
+  // Cover, gallery and tabs (slice S6) while feature.cover_gallery is on. The photos are read with either
+  // look, so a photo copied into `media` still shows (and a removed one never does) when it is off.
+  const { on: galleryOn, media: gallery } = useProfileMedia('provider', b?.id, b?.photos ?? [], !!b?.is_sample);
+  const [tab, setTab] = useState<'about' | 'products' | 'photos'>('about');
+  // The business's Products (slice S13), while feature.marketplace is on.
+  const products = useSellerProducts('provider', b?.id);
   if (!b) return <ScreenState screen loading={business.isLoading} error={business.error} onRetry={() => business.refetch()} empty emptyText={t.ux.notFoundTitle} />;
   const isShop = ORDER_TYPES.includes(b.business_type);
-  const photos = [b.photo_url, ...b.photos].filter((p): p is string => !!p).slice(0, 7);
+  // Old look: the main photo, then the gallery, as before.
+  // The main photo's link is rebuilt from its object name too (security N2).
+  const mainPhoto = oldPhotoLinks([b.photo_url], b.is_sample)[0] ?? null;
+  const photos = [...new Set([mainPhoto, ...gallery.gallery.map((p) => p.url)].filter((p): p is string => !!p))].slice(0, 7);
+  const cover = gallery.cover ?? (mainPhoto ? oldPhoto(mainPhoto) : null);
+  const cg = coverGalleryText(locale);
+  const tabs = galleryOn
+    ? [
+        { id: 'about' as const, label: cg.tabs.about },
+        ...(products.shown ? [{ id: 'products' as const, label: cg.tabs.products }] : []),
+        ...(gallery.gallery.length > 0 ? [{ id: 'photos' as const, label: cg.tabs.photos }] : []),
+      ]
+    : [];
+  const shownTab = tabs.some((x) => x.id === tab) ? tab : 'about';
 
   async function send() {
     if (!name.trim() || !contact.trim() || !text.trim()) return setMessage({ tone: 'error', text: t.auth.error });
@@ -64,19 +87,37 @@ export default function BusinessScreen() {
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" keyboardShouldPersistTaps="handled" style={{ backgroundColor: colors.background }} contentContainerStyle={{ padding: layout.screenX, gap: space.lg, paddingBottom: space.huge }}>
       <Stack.Title>{b.business_name}</Stack.Title>
+      {galleryOn ? (
+        <>
+          <ProfileHeader
+            cover={cover ? <CoverPhoto cover={cover} label={fillText(cg.coverAlt, { name: b.business_name })} name={b.business_name} /> : null}
+            avatar={<Avatar name={b.business_name} size={72} />}
+            name={b.business_name}
+            kindLine={BUSINESS_TYPES.find((x) => x.id === b.business_type)?.[locale]}
+          >
+            <Muted>{[b.location, b.base_region].filter(Boolean).join(', ')}</Muted>
+          </ProfileHeader>
+          <SegmentedTabs label={cg.tabsLabel} tabs={tabs} value={shownTab} onChange={setTab} />
+          {shownTab === 'photos' && <PhotoGrid photos={gallery.gallery} name={b.business_name} />}
+          {shownTab === 'products' && <SellerProducts query={products} />}
+        </>
+      ) : (
       <View style={{ gap: space.xs }}>
         <Text style={{ ...type.label, color: brand.link }}>{BUSINESS_TYPES.find((x) => x.id === b.business_type)?.[locale]}</Text>
         <Text accessibilityRole="header" style={type.title2}>{b.business_name}</Text>
         <Muted>{[b.location, b.base_region].filter(Boolean).join(', ')}</Muted>
       </View>
-      {photos.length > 0 && (
+      )}
+      {shownTab === 'about' && (
+      <>
+      {!galleryOn && photos.length > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -layout.screenX }} contentContainerStyle={{ gap: space.sm, paddingHorizontal: layout.screenX }}>
           {photos.map((src) => (
             <Image key={src} source={{ uri: src }} style={{ backgroundColor: colors.fill, width: media.hero, height: media.cardPhoto, borderRadius: radius.media }} contentFit="cover" accessibilityLabel={b.business_name} />
           ))}
         </ScrollView>
       )}
-      {b.is_sample && <PhotoCredits urls={photos} />}
+      {b.is_sample && <PhotoCredits urls={galleryOn ? [mainPhoto, ...gallery.gallery.map((p) => p.url)] : photos} />}
       <BusinessBadge business={b} full />
       {b.has_referral_agreement && <Muted>{bt.commissionNote}</Muted>}
       {reservable && (entry.data === 'open' || entry.data === 'soon') && (
@@ -98,7 +139,10 @@ export default function BusinessScreen() {
       {b.story && <Text selectable style={type.callout}>{b.story}</Text>}
       {b.website && <Button title={bt.website} variant="outline" size="md" icon={GLYPHS.globe} onPress={() => openExternal(b.website, { inApp: true })} />}
       {/* Sample businesses only (security finding F1). */}
-      {b.is_sample && <SampleOffer providerId={b.id} />}
+      {b.is_sample && !products.on && <SampleOffer providerId={b.id} />}
+      {!galleryOn && products.shown && <SellerProducts query={products} />}
+      </>
+      )}
 
       <Card>
         <SectionTitle>{(isShop ? bt.orderTitle : bt.askTitle).replace('{name}', b.business_name)}</SectionTitle>

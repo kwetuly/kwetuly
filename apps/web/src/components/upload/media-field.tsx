@@ -6,7 +6,7 @@
 // progress bar; "Try again" per file. Order by dragging, or with "Move earlier", "Move later" and
 // "Make main photo" (no arrows). Photos keep their width and height, so the page does not jump.
 import Image from 'next/image';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Loader2 } from 'lucide-react';
 import {
   UPLOAD_SPECS,
@@ -17,13 +17,14 @@ import {
   mediaPublicUrl,
   moveItem,
   remainingSlots,
+  uploadErrorText,
   uploadsText,
   type CropRect,
   type MediaField as Field,
   type MediaItem,
   type MediaSubjectKind,
 } from '@kwetuly/shared';
-import { removeMedia, reorderMedia } from '@/lib/media';
+import { pendingPreviews, removeMedia, reorderMedia } from '@/lib/media';
 import { CropDialog } from './crop-dialog';
 import { useUploadQueue } from './use-upload-queue';
 
@@ -52,6 +53,34 @@ export function MediaField({ field, subjectKind, subjectId, initial, locale, sup
   const [saving, setSaving] = useState(false);
   const dragFrom = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // S13: product photos wait in a private bucket until approved; the seller sees them through
+  // short-lived signed links (5 minutes), asked for again every 4 minutes so they never run out on screen.
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const pendingKey = field === 'product' ? items.filter((i) => i.state === 'pending').map((i) => i.id).join(',') : '';
+  useEffect(() => {
+    if (!pendingKey) return;
+    const timer = setInterval(() => {
+      pendingPreviews(pendingKey.split(','))
+        .then((urls) => setPreviews((p) => ({ ...p, ...urls })))
+        .catch(() => undefined);
+    }, 4 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [pendingKey]);
+  const missing = field === 'product' ? items.filter((i) => i.state === 'pending' && !previews[i.id]).map((i) => i.id) : [];
+  const missingKey = missing.join(',');
+  useEffect(() => {
+    if (!missingKey) return;
+    let live = true;
+    pendingPreviews(missingKey.split(','))
+      .then((urls) => {
+        if (live) setPreviews((p) => ({ ...p, ...urls }));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [missingKey]);
 
   const queue = useUploadQueue({
     field,
@@ -88,7 +117,7 @@ export function MediaField({ field, subjectKind, subjectId, initial, locale, sup
     setSaving(false);
     if (!result.ok) {
       setItems(before);
-      return setMessage({ tone: 'error', text: t.errors[result.error] });
+      return setMessage({ tone: 'error', text: uploadErrorText(result.error, field, locale) });
     }
     setItems(next.map((i, index) => ({ ...i, sort: index, is_main: index === 0 })));
     setMessage({ tone: 'ok', text: t.orderSaved });
@@ -98,7 +127,7 @@ export function MediaField({ field, subjectKind, subjectId, initial, locale, sup
     if (!window.confirm(t.removeConfirm)) return;
     setMessage(null);
     const result = await removeMedia(item.id).catch(() => ({ ok: false as const, error: 'network' as const }));
-    if (!result.ok) return setMessage({ tone: 'error', text: t.errors[result.error] });
+    if (!result.ok) return setMessage({ tone: 'error', text: uploadErrorText(result.error, field, locale) });
     setItems((list) => list.filter((i) => i.id !== item.id).map((i, index) => ({ ...i, is_main: index === 0 })));
     setMessage({ tone: 'ok', text: t.removed });
   }
@@ -144,9 +173,10 @@ export function MediaField({ field, subjectKind, subjectId, initial, locale, sup
                 className="space-y-2"
               >
                 <div className="relative overflow-hidden rounded-[5px] border border-line" style={{ aspectRatio: `${aspect}`, backgroundColor: item.placeholder ?? '#eeece7' }}>
-                  {spec.bucket === 'media' && (
+                  {/* S13: approved product photos ('checked') are in the public bucket too; pending ones use a signed link. */}
+                  {(spec.bucket === 'media' || item.state === 'checked' || previews[item.id]) && (
                     <Image
-                      src={mediaPublicUrl(supabaseUrl, single ? item.path : (item.thumb_path ?? item.path))}
+                      src={previews[item.id] && item.state === 'pending' ? previews[item.id] : mediaPublicUrl(supabaseUrl, single ? item.path : (item.thumb_path ?? item.path))}
                       alt={field === 'cover' ? t.coverAlt : field === 'avatar' ? t.avatarAlt : fillText(t.photoAlt, { n: index + 1 })}
                       width={item.width ?? 1600}
                       height={item.height ?? 1200}
@@ -187,7 +217,7 @@ export function MediaField({ field, subjectKind, subjectId, initial, locale, sup
                 <p className="flex items-center gap-1.5 text-sm text-muted" aria-live="polite">
                   {['preparing', 'uploading', 'finishing'].includes(item.status) && <Loader2 className="size-4 animate-spin" aria-hidden />}
                   {item.status === 'failed' ? (
-                    <span className="text-red-700">{t.queue.failed}. {item.error ? t.errors[item.error] : ''}</span>
+                    <span className="text-red-700">{t.queue.failed}. {item.error ? uploadErrorText(item.error, field, locale) : ''}</span>
                   ) : (
                     fillText(t.queue[item.status], { percent: item.progress })
                   )}
