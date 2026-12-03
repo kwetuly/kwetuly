@@ -80,10 +80,19 @@ describe('marketplace matches the migration', () => {
     }
     expect(main).toContain("raise exception 'marketplace:not_ready'");
   });
-  it('the sweep keeps the S6 blocked avatar rows when S6 is there', () => {
+  it('the sweep keeps the S6 blocked and copied_original rows and the S6 order when S6 is there', () => {
     expect(fixes).toContain("if to_regclass('private.blocked_avatar_objects') is not null then");
     expect(fixes).toContain("join private.blocked_avatar_objects b on b.name = o.name");
-    expect(fixes).toContain("where o.bucket_id = ''avatars''");
+    expect(fixes).toContain("where o.bucket_id = 'avatars'$p$::text;");
+    // S6 a81b342: copied_original rules and the list order, copied exactly.
+    expect(fixes).toContain("and to_regprocedure('private.avatars_object_linked(text)') is not null");
+    expect(fixes).toContain("and a.attname = 'copied_at' and not a.attisdropped");
+    expect(fixes).toContain('and public.storage_public_url() is not null');
+    expect(fixes).toContain("where c.object_name = o.name and (c.copied_at is null or c.copied_at >= now() - interval '7 days')");
+    expect(fixes).toContain('and not private.avatars_object_linked(o.name)');
+    expect(fixes).toContain('limit 100)$p$::text;');
+    expect(fixes).toContain("order by case h.reason when 'removed' then 0 when 'blocked' then 1 when 'staged' then 2");
+    expect(fixes).toContain("when 'copied_original' then 4 else 3 end, 1, 2");
   });
   it('unticking Sample on a business sends approved items back to review (Walter, 2026-11-28)', () => {
     expect(fixes).toContain('create or replace function private.listing_sample_follow()');

@@ -604,10 +604,17 @@ select pg_temp.check(exists (select 1 from private.media_sweep_hits() s where s.
                              and s.name = (select path from t_ids where k = 'p1') and s.reason = 'unpublished'), 'sweep lists the stray copy');
 select pg_temp.check(not exists (select 1 from private.media_sweep_hits() s where s.bucket_id = 'media'
                                  and s.name = (select path from t_ids where k = 'p2')), 'sweep keeps the public copy');
--- With S6 applied, its blocked avatar originals stay in the sweep (second file, section E); without S6
--- the sweep still runs.
+-- With S6 applied (final commit a81b342), its avatar parts stay in the sweep (second file, section E):
+-- 'blocked' originals; 'copied_original' once every copy line is over 7 days old, nothing links to the
+-- object and the storage address is set; 'blocked' wins; copied originals come last in the list.
+-- Without S6 (or with an older S6) the sweep still runs.
 do $$
+declare
+  v_last_other bigint;
+  v_first_copied bigint;
 begin
+  perform 1 from private.media_sweep_hits();
+  perform 1 from public.svc_media_sweep_list(10);
   if to_regclass('private.blocked_avatar_objects') is not null then
     insert into storage.objects (bucket_id, name, owner_id, metadata)
     values ('avatars', 'mk-test/blocked-original.webp', null, '{"size": 1000, "mimetype": "image/webp"}');
@@ -616,11 +623,53 @@ begin
                    where s.bucket_id = 'avatars' and s.name = 'mk-test/blocked-original.webp' and s.reason = 'blocked') then
       raise exception 'FAIL: the sweep keeps S6''s blocked avatar originals';
     end if;
-  else
-    perform 1 from private.media_sweep_hits();
+  end if;
+  if to_regclass('private.provider_photo_copies') is not null
+     and to_regprocedure('private.avatars_object_linked(text)') is not null
+     and to_regprocedure('public.storage_public_url()') is not null
+     and exists (select 1 from pg_catalog.pg_attribute a
+                 where a.attrelid = to_regclass('private.provider_photo_copies') and a.attname = 'copied_at' and not a.attisdropped) then
+    -- Names nothing links to. copied-old: one line, 8 days old. copied-mixed: one old line (a1) and one
+    -- 1 day old (a5), so not every copy is over 7 days old. blocked-original: also copied 8 days ago.
+    insert into storage.objects (bucket_id, name, owner_id, metadata)
+    values ('avatars', 'mk-test/copied-old.webp', null, '{"size": 1000, "mimetype": "image/webp"}'),
+           ('avatars', 'mk-test/copied-mixed.webp', null, '{"size": 1000, "mimetype": "image/webp"}');
+    execute $x$insert into private.provider_photo_copies (provider_id, position, source_url, object_name, state, copied_at)
+      values ('a0a0a0a0-0000-4000-8000-0000000000a1', 1, 'https://example.test/old.webp', 'mk-test/copied-old.webp', 'copied', now() - interval '8 days'),
+             ('a0a0a0a0-0000-4000-8000-0000000000a1', 2, 'https://example.test/mixed.webp', 'mk-test/copied-mixed.webp', 'copied', now() - interval '8 days'),
+             ('a0a0a0a0-0000-4000-8000-0000000000a5', 1, 'https://example.test/mixed.webp', 'mk-test/copied-mixed.webp', 'copied', now() - interval '1 day')$x$;
+    if to_regclass('private.blocked_avatar_objects') is not null then
+      execute $x$insert into private.provider_photo_copies (provider_id, position, source_url, object_name, state, copied_at)
+        values ('a0a0a0a0-0000-4000-8000-0000000000a1', 3, 'https://example.test/blocked.webp', 'mk-test/blocked-original.webp', 'copied', now() - interval '8 days')$x$;
+    end if;
+    if public.storage_public_url() is null then
+      if exists (select 1 from private.media_sweep_hits() s where s.reason = 'copied_original') then
+        raise exception 'FAIL: no copied originals while the storage address is not set';
+      end if;
+    else
+      if not exists (select 1 from private.media_sweep_hits() s
+                     where s.bucket_id = 'avatars' and s.name = 'mk-test/copied-old.webp' and s.reason = 'copied_original') then
+        raise exception 'FAIL: the sweep keeps S6''s copied originals after 7 days';
+      end if;
+      if exists (select 1 from private.media_sweep_hits() s where s.bucket_id = 'avatars' and s.name = 'mk-test/copied-mixed.webp') then
+        raise exception 'FAIL: an original with a copy younger than 7 days is kept';
+      end if;
+      if to_regclass('private.blocked_avatar_objects') is not null
+         and ((select count(*) from private.media_sweep_hits() s where s.bucket_id = 'avatars' and s.name = 'mk-test/blocked-original.webp') <> 1
+              or not exists (select 1 from private.media_sweep_hits() s
+                             where s.bucket_id = 'avatars' and s.name = 'mk-test/blocked-original.webp' and s.reason = 'blocked')) then
+        raise exception 'FAIL: blocked wins when an original is both blocked and copied';
+      end if;
+      -- S6's order: copied originals come after every other reason in the list.
+      select max(l.n) filter (where l.reason <> 'copied_original'), min(l.n) filter (where l.reason = 'copied_original')
+        into v_last_other, v_first_copied
+      from public.svc_media_sweep_list(1000) with ordinality as l(bucket_id, name, reason, n);
+      if v_last_other > v_first_copied then
+        raise exception 'FAIL: copied originals are listed last';
+      end if;
+    end if;
   end if;
 end $$;
-
 select set_config('request.jwt.claims', '{"role":"anon"}', true);
 set local role anon;
 select pg_temp.check(exists (select 1 from public.media where id = (select id from t_ids where k = 'p2')), 'approved product photo public');
