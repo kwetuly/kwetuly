@@ -6,7 +6,7 @@
 import type { Locale } from '../locales';
 import type { ListingCondition, ListingType, MarketplaceCategory, MarketplaceErrorCode } from '../marketplace';
 import type { ReportErrorCode, ReportReason } from '../reports';
-import { marketErrorKey, type MarketMediaCode, type MarketSort } from '../market-screens';
+import { marketErrorKey, sellerInputErrors, type MarketMediaCode, type MarketSort, type SellerInputError, type UploadErrorCode } from '../market-screens';
 import { uploadsText } from './uploads';
 
 type Text = {
@@ -36,6 +36,10 @@ type Text = {
   apply: string;
   clear: string;
   results: string;
+  resultsOne: string;
+  filtersActive: string;
+  pastEnd: string;
+  firstPage: string;
   empty: string;
   emptyFiltered: string;
   loadError: string;
@@ -68,7 +72,6 @@ type Text = {
   viewSeller: string;
   askTitle: string;
   askIntro: string;
-  askSample: string;
   name: string;
   contact: string;
   message: string;
@@ -91,7 +94,6 @@ type Text = {
   photoAlt: string;
   noPhoto: string;
   productsTitle: string;
-  seeAll: string;
   backToMarket: string;
 };
 
@@ -131,6 +133,10 @@ const en: Text = {
   apply: 'Show items',
   clear: 'Clear filters',
   results: '{n} items',
+  resultsOne: '1 item',
+  filtersActive: 'Filters are on',
+  pastEnd: 'There are no items on this page.',
+  firstPage: 'Go to the first page',
   empty: 'There are no items yet. Please come back soon.',
   emptyFiltered: 'No items match these filters. You are welcome to clear them.',
   loadError: 'Sorry, we could not load the items. Please try again.',
@@ -163,7 +169,6 @@ const en: Text = {
   viewSeller: 'View the page of {name}',
   askTitle: 'Ask the seller',
   askIntro: 'You are welcome to ask {name} about this item. Your message goes to them with this item and today’s price.',
-  askSample: 'This is a sample item, so your message goes to Kwetuly.',
   name: 'Your name',
   contact: 'Phone or email',
   message: 'Your question',
@@ -201,7 +206,6 @@ const en: Text = {
   photoAlt: 'Photo {i} of {title}',
   noPhoto: 'No photo yet',
   productsTitle: 'Products',
-  seeAll: 'See all items of {name}',
   backToMarket: 'Back to the market',
 };
 
@@ -243,6 +247,10 @@ const TEXT: Record<Locale, Text> = {
     apply: 'Onyesha bidhaa',
     clear: 'Futa vichujio',
     results: 'Bidhaa {n}',
+    resultsOne: 'Bidhaa 1',
+    filtersActive: 'Vichujio vimewashwa',
+    pastEnd: 'Hakuna bidhaa kwenye ukurasa huu.',
+    firstPage: 'Nenda ukurasa wa kwanza',
     empty: 'Bado hakuna bidhaa. Tafadhali rudi hivi karibuni.',
     emptyFiltered: 'Hakuna bidhaa zinazolingana na vichujio hivi. Unakaribishwa kuvifuta.',
     loadError: 'Samahani, hatukuweza kupakia bidhaa. Tafadhali jaribu tena.',
@@ -275,7 +283,6 @@ const TEXT: Record<Locale, Text> = {
     viewSeller: 'Tazama ukurasa wa {name}',
     askTitle: 'Muulize muuzaji',
     askIntro: 'Unakaribishwa kumuuliza {name} kuhusu bidhaa hii. Ujumbe wako unamfikia pamoja na bidhaa hii na bei ya leo.',
-    askSample: 'Hii ni bidhaa ya mfano, kwa hiyo ujumbe wako unaifikia Kwetuly.',
     name: 'Jina lako',
     contact: 'Simu au barua pepe',
     message: 'Swali lako',
@@ -313,7 +320,6 @@ const TEXT: Record<Locale, Text> = {
     photoAlt: 'Picha ya {i} ya {title}',
     noPhoto: 'Bado hakuna picha',
     productsTitle: 'Bidhaa',
-    seeAll: 'Tazama bidhaa zote za {name}',
     backToMarket: 'Rudi sokoni',
   },
   fr: {
@@ -352,6 +358,10 @@ const TEXT: Record<Locale, Text> = {
     apply: 'Afficher les articles',
     clear: 'Effacer les filtres',
     results: '{n} articles',
+    resultsOne: '1 article',
+    filtersActive: 'Filtres activés',
+    pastEnd: 'Il n’y a pas d’articles sur cette page.',
+    firstPage: 'Aller à la première page',
     empty: 'Il n’y a pas encore d’articles. Revenez bientôt.',
     emptyFiltered: 'Aucun article ne correspond à ces filtres. Vous pouvez les effacer.',
     loadError: 'Désolé, impossible de charger les articles. Veuillez réessayer.',
@@ -384,7 +394,6 @@ const TEXT: Record<Locale, Text> = {
     viewSeller: 'Voir la page de {name}',
     askTitle: 'Demander au vendeur',
     askIntro: 'Vous pouvez poser votre question à {name} sur cet article. Votre message lui parvient avec cet article et le prix du jour.',
-    askSample: 'Ceci est un article d’exemple : votre message parvient à Kwetuly.',
     name: 'Votre nom',
     contact: 'Téléphone ou e-mail',
     message: 'Votre question',
@@ -422,7 +431,6 @@ const TEXT: Record<Locale, Text> = {
     photoAlt: 'Photo {i} de {title}',
     noPhoto: 'Pas encore de photo',
     productsTitle: 'Produits',
-    seeAll: 'Voir tous les articles de {name}',
     backToMarket: 'Retour au marché',
   },
   it: {
@@ -461,6 +469,10 @@ const TEXT: Record<Locale, Text> = {
     apply: 'Mostra articoli',
     clear: 'Cancella filtri',
     results: '{n} articoli',
+    resultsOne: '1 articolo',
+    filtersActive: 'Filtri attivi',
+    pastEnd: 'Non ci sono articoli in questa pagina.',
+    firstPage: 'Vai alla prima pagina',
     empty: 'Non ci sono ancora articoli. Torna presto.',
     emptyFiltered: 'Nessun articolo corrisponde a questi filtri. Puoi cancellarli.',
     loadError: 'Spiacenti, non è stato possibile caricare gli articoli. Riprova.',
@@ -493,7 +505,6 @@ const TEXT: Record<Locale, Text> = {
     viewSeller: 'Vedi la pagina di {name}',
     askTitle: 'Chiedi al venditore',
     askIntro: 'Puoi chiedere a {name} di questo articolo. Il tuo messaggio arriva con questo articolo e il prezzo di oggi.',
-    askSample: 'Questo è un articolo di esempio, quindi il tuo messaggio arriva a Kwetuly.',
     name: 'Il tuo nome',
     contact: 'Telefono o email',
     message: 'La tua domanda',
@@ -531,7 +542,6 @@ const TEXT: Record<Locale, Text> = {
     photoAlt: 'Foto {i} di {title}',
     noPhoto: 'Ancora nessuna foto',
     productsTitle: 'Prodotti',
-    seeAll: 'Vedi tutti gli articoli di {name}',
     backToMarket: 'Torna al mercato',
   },
   de: {
@@ -570,6 +580,10 @@ const TEXT: Record<Locale, Text> = {
     apply: 'Artikel anzeigen',
     clear: 'Filter löschen',
     results: '{n} Artikel',
+    resultsOne: '1 Artikel',
+    filtersActive: 'Filter sind aktiv',
+    pastEnd: 'Auf dieser Seite gibt es keine Artikel.',
+    firstPage: 'Zur ersten Seite',
     empty: 'Es gibt noch keine Artikel. Bitte schauen Sie bald wieder vorbei.',
     emptyFiltered: 'Keine Artikel passen zu diesen Filtern. Sie können sie gern löschen.',
     loadError: 'Leider konnten die Artikel nicht geladen werden. Bitte versuchen Sie es erneut.',
@@ -602,7 +616,6 @@ const TEXT: Record<Locale, Text> = {
     viewSeller: 'Seite von {name} ansehen',
     askTitle: 'Verkäufer fragen',
     askIntro: 'Sie können {name} gern zu diesem Artikel fragen. Ihre Nachricht kommt mit diesem Artikel und dem heutigen Preis an.',
-    askSample: 'Dies ist ein Beispielartikel, daher geht Ihre Nachricht an Kwetuly.',
     name: 'Ihr Name',
     contact: 'Telefon oder E-Mail',
     message: 'Ihre Frage',
@@ -640,7 +653,6 @@ const TEXT: Record<Locale, Text> = {
     photoAlt: 'Foto {i} von {title}',
     noPhoto: 'Noch kein Foto',
     productsTitle: 'Produkte',
-    seeAll: 'Alle Artikel von {name} ansehen',
     backToMarket: 'Zurück zum Markt',
   },
   pl: {
@@ -679,6 +691,10 @@ const TEXT: Record<Locale, Text> = {
     apply: 'Pokaż przedmioty',
     clear: 'Wyczyść filtry',
     results: 'Przedmioty: {n}',
+    resultsOne: '1 przedmiot',
+    filtersActive: 'Filtry są włączone',
+    pastEnd: 'Na tej stronie nie ma przedmiotów.',
+    firstPage: 'Przejdź do pierwszej strony',
     empty: 'Nie ma jeszcze przedmiotów. Zapraszamy wkrótce.',
     emptyFiltered: 'Żaden przedmiot nie pasuje do tych filtrów. Można je wyczyścić.',
     loadError: 'Przepraszamy, nie udało się wczytać przedmiotów. Spróbuj ponownie.',
@@ -711,7 +727,6 @@ const TEXT: Record<Locale, Text> = {
     viewSeller: 'Zobacz stronę: {name}',
     askTitle: 'Zapytaj sprzedawcę',
     askIntro: 'Zapraszamy do zadania pytania o ten przedmiot: {name}. Wiadomość dotrze razem z tym przedmiotem i dzisiejszą ceną.',
-    askSample: 'To przykładowy przedmiot, więc wiadomość trafi do Kwetuly.',
     name: 'Imię i nazwisko',
     contact: 'Telefon lub e-mail',
     message: 'Twoje pytanie',
@@ -749,7 +764,6 @@ const TEXT: Record<Locale, Text> = {
     photoAlt: 'Zdjęcie {i}: {title}',
     noPhoto: 'Brak zdjęcia',
     productsTitle: 'Produkty',
-    seeAll: 'Wszystkie przedmioty: {name}',
     backToMarket: 'Wróć na targ',
   },
   zh: {
@@ -788,6 +802,10 @@ const TEXT: Record<Locale, Text> = {
     apply: '显示物品',
     clear: '清除筛选',
     results: '{n} 件物品',
+    resultsOne: '1 件物品',
+    filtersActive: '已启用筛选',
+    pastEnd: '此页没有物品。',
+    firstPage: '前往第一页',
     empty: '暂无物品。请稍后再来。',
     emptyFiltered: '没有符合这些筛选条件的物品。您可以清除筛选。',
     loadError: '抱歉，无法加载物品。请重试。',
@@ -820,7 +838,6 @@ const TEXT: Record<Locale, Text> = {
     viewSeller: '查看 {name} 的页面',
     askTitle: '询问卖家',
     askIntro: '欢迎向 {name} 询问此物品。您的消息会连同此物品和今天的价格一起送达。',
-    askSample: '这是示例物品，因此您的消息会发送给 Kwetuly。',
     name: '您的姓名',
     contact: '电话或电子邮件',
     message: '您的问题',
@@ -858,7 +875,6 @@ const TEXT: Record<Locale, Text> = {
     photoAlt: '{title} 的第 {i} 张照片',
     noPhoto: '暂无照片',
     productsTitle: '商品',
-    seeAll: '查看 {name} 的全部物品',
     backToMarket: '返回集市',
   },
 };
@@ -901,7 +917,7 @@ const sellerEn = {
     condition: 'Condition',
     conditionNote: 'About the condition (optional)',
     brand: 'Brand (optional)',
-    region: 'Region (optional, your base region if empty)',
+    region: 'Region (optional)',
     priceTzs: 'Price in shillings (TZS)',
     priceUsd: 'Price in US dollars',
     pricePerDayTzs: 'Rent a day in shillings (TZS)',
@@ -945,12 +961,22 @@ const sellerEn = {
   confirmNeeded: 'Please confirm that the item is not on the list.',
   needsPhoto: 'Please add at least one photo before you send the item for review.',
   reviewNote: 'Note from Kwetuly',
-  backToReview: 'Changing the name, description, photos, price, condition, details or category of an approved item sends it back for review.',
+  backToReview: 'Changing anything buyers see on an approved item (name, description, category, sell or rent, condition, brand, region, prices, deposit, handover, details or options) sends it back for review, and it is hidden from the market until Kwetuly approves it again. New photos wait for review on their own while the item stays shown.',
   newPhotoWaits: 'New photos wait for review; the item stays shown with its checked photos.',
   switchedOff: 'The market is not open yet, so items cannot be added or changed. You can still hide an item.',
   loadError: 'Sorry, we could not load your items. Please try again.',
   retry: 'Try again',
   notFound: 'Sorry, this item was not found.',
+  inputErrors: {
+    title: 'Please give the item a name of 3 to 120 characters.',
+    category: 'Please choose a category from the list.',
+    condition: 'Please choose new or used.',
+    price: 'Please write each price as a number only, for example 25000 or 12.50, with no currency sign.',
+    stock: 'Please write the number available as a whole number, for example 3, or leave it empty.',
+    spec_row: 'Please fill in both the name and the value of each details row (name up to 40 characters, value up to 120), or leave the row empty.',
+    variant_label: 'Please give the option a name, for example "Size M, red" (up to 60 characters).',
+    variant_number: 'Please write the option\'s number available and prices as numbers only, or leave them empty.',
+  },
   errors: {
     switched_off: 'The market is switched off for now, so this cannot be changed. You can still hide an item.',
     rentals_off: 'Renting is not open yet. Please choose "Sell" for now.',
@@ -1012,7 +1038,7 @@ const sellerSw: MarketSellerText = {
     condition: 'Hali',
     conditionNote: 'Kuhusu hali yake (si lazima)',
     brand: 'Chapa (si lazima)',
-    region: 'Mkoa (si lazima; mkoa wako ukiacha wazi)',
+    region: 'Mkoa (si lazima)',
     priceTzs: 'Bei kwa shilingi (TZS)',
     priceUsd: 'Bei kwa dola za Marekani',
     pricePerDayTzs: 'Kodi kwa siku kwa shilingi (TZS)',
@@ -1056,12 +1082,22 @@ const sellerSw: MarketSellerText = {
   confirmNeeded: 'Tafadhali thibitisha kuwa bidhaa haimo kwenye orodha.',
   needsPhoto: 'Tafadhali ongeza angalau picha moja kabla ya kutuma bidhaa kwa ukaguzi.',
   reviewNote: 'Ujumbe kutoka Kwetuly',
-  backToReview: 'Kubadilisha jina, maelezo, picha, bei, hali, jedwali au aina ya bidhaa iliyoidhinishwa kunairudisha kwenye ukaguzi.',
+  backToReview: 'Kubadilisha chochote wanunuzi wanachokiona kwenye bidhaa iliyoidhinishwa (jina, maelezo, aina, kuuza au kukodisha, hali, chapa, mkoa, bei, amana, namna ya kukabidhi, jedwali au machaguo) kunairudisha kwenye ukaguzi, na inafichwa sokoni hadi Kwetuly iidhinishe tena. Picha mpya zinasubiri ukaguzi peke yake wakati bidhaa inaendelea kuonyeshwa.',
   newPhotoWaits: 'Picha mpya zinasubiri ukaguzi; bidhaa inaendelea kuonyeshwa na picha zilizokaguliwa.',
   switchedOff: 'Soko bado halijafunguliwa, kwa hiyo bidhaa haziwezi kuongezwa wala kubadilishwa. Bado unaweza kuficha bidhaa.',
   loadError: 'Samahani, hatukuweza kupakia bidhaa zako. Tafadhali jaribu tena.',
   retry: 'Jaribu tena',
   notFound: 'Samahani, bidhaa hii haikupatikana.',
+  inputErrors: {
+    title: 'Tafadhali ipe bidhaa jina lenye herufi 3 hadi 120.',
+    category: 'Tafadhali chagua aina kutoka kwenye orodha.',
+    condition: 'Tafadhali chagua mpya au imetumika.',
+    price: 'Tafadhali andika kila bei kwa tarakimu tu, kwa mfano 25000 au 12.50, bila alama ya sarafu.',
+    stock: 'Tafadhali andika idadi iliyopo kwa namba kamili, kwa mfano 3, au acha wazi.',
+    spec_row: 'Tafadhali jaza jina na thamani ya kila mstari wa maelezo (jina hadi herufi 40, thamani hadi 120), au acha mstari wazi.',
+    variant_label: 'Tafadhali lipe chaguo jina, kwa mfano "Saizi M, nyekundu" (hadi herufi 60).',
+    variant_number: 'Tafadhali andika idadi na bei za chaguo kwa tarakimu tu, au acha wazi.',
+  },
   errors: {
     switched_off: 'Soko limezimwa kwa sasa, kwa hiyo hili haliwezi kubadilishwa. Bado unaweza kuficha bidhaa.',
     rentals_off: 'Kukodisha bado hakujafunguliwa. Tafadhali chagua "Uza" kwa sasa.',
@@ -1097,8 +1133,6 @@ export const marketSellerText = (locale: Locale | string): MarketSellerText => (
 // ---------------------------------------------------------------------------------------------------
 export const marketAdminText = {
   title: 'Products to review',
-  menuLabel: 'Products review',
-  menuHint: 'Marketplace items and product photos',
   intro: 'Items waiting for review, and approved items with new photos, oldest first. Please check each item against the banned goods list, tick the photos to approve, then approve or reject with a note.',
   empty: 'Nothing is waiting. Thank you.',
   loadError: 'The queue could not be read. Are both marketplace migrations applied, and is your two-step sign-in active?',
@@ -1117,8 +1151,8 @@ export const marketAdminText = {
   note: 'Note to the seller (required to reject, optional to approve)',
   approve: 'Approve item and ticked photos',
   reject: 'Reject with note',
-  takeDown: 'Take down (hide from the market)',
-  takeDownConfirm: 'Hide this item from the market now? The seller can show it again only after a new review if it changes.',
+  takeDown: 'Take down (reject with a note)',
+  takeDownConfirm: 'Reject this item and take it off the market now? The seller sees your note and may change the item and send it for review again.',
   takeDownPhotos: 'Also remove its public photos',
   publishRetry: 'Publish approved photos again',
   publishHint: 'Approved photos are copied to the public bucket. If a copy failed, try again here.',
@@ -1127,6 +1161,10 @@ export const marketAdminText = {
   publishFailed: 'Approved, but {n} photos could not be published. Please use "Publish approved photos again".',
   reportsTitle: 'Open reports on items',
   reportsEmpty: 'No open reports on items.',
+  reportsCap: 'The list reads the 100 most recent open reports of every kind; more appear as these are closed.',
+  notReviewable: 'This item is a draft or was rejected, so there is nothing to review until the seller sends it again.',
+  reasonLabel: 'Reason',
+  item: 'Item',
   dismiss: 'Close report, nothing wrong',
   actioned: 'Close report as handled',
   bannedConfirmNeeded: 'Please tick that you checked the banned goods list.',
@@ -1176,4 +1214,24 @@ export function marketErrorText(message: string | null | undefined, locale: Loca
   if (key.scope === 'marketplace') return s.errors[key.code];
   if (key.code === 'main_not_checked' || key.code === 'file_changed' || key.code === 'switched_off') return s.mediaErrors[key.code];
   return uploadsText(locale).errors[key.code];
+}
+
+/** A photo field's error: product photos use the marketplace texts (main_not_checked, shop_reserved...). */
+export function uploadErrorText(code: UploadErrorCode, field: string, locale: Locale | string): string {
+  if (field === 'product') return marketErrorText(code.startsWith('marketplace:') ? code : `media:${code}`, locale);
+  const errors = uploadsText(locale).errors as Record<string, string>;
+  return errors[code] ?? errors.generic;
+}
+
+/**
+ * A seller's message for any code the seller tools use: 'input:<mistake>', 'submit:confirm',
+ * 'submit:photo', or a database 'marketplace:*' / 'media:*' code.
+ */
+export function marketSellerErrorText(code: string, locale: Locale | string): string {
+  const s = marketSellerText(locale);
+  const [scope, name] = code.split(':');
+  if (scope === 'input' && (sellerInputErrors as readonly string[]).includes(name)) return s.inputErrors[name as SellerInputError];
+  if (code === 'submit:confirm') return s.confirmNeeded;
+  if (code === 'submit:photo') return s.needsPhoto;
+  return marketErrorText(code, locale);
 }

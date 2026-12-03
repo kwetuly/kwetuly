@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
-import { fillText, itemDayPrice, itemPrice, limitTexts, marketText, variantPrice } from '@kwetuly/shared';
+import { fillText, itemDayPrice, itemPrice, marketText, variantPrice } from '@kwetuly/shared';
 import { getDictionary, getLocale, type Dictionary } from '@/i18n/dictionaries';
 import type { Locale } from '@/i18n/config';
 import { pageMeta } from '@/lib/seo';
@@ -14,17 +14,20 @@ import { PhotoGrid } from '@/components/photo-grid';
 import { PhotoCredits } from '@/components/sample-offer';
 import { JsonLd } from '@/components/json-ld';
 import { ShareButtons } from '@/components/share-buttons';
-import { SubmitButton } from '@/components/submit-button';
-import { InViewNote } from '@/components/in-view-note';
 import { ItemReport } from '@/components/item-report';
-import { askSeller } from './actions';
+import { AskSellerForm } from '@/components/ask-seller-form';
 
+/** The item when it may be shown now (switches and rentals checked), 'error' on a read error, else null. */
 async function load(id: string, locale: string): Promise<ItemPage | null | 'error'> {
+  if (!(await featureOn('marketplace'))) return null;
+  let page: ItemPage | null;
   try {
-    return await getMarketItem(id, locale);
+    page = await getMarketItem(id, locale);
   } catch {
     return 'error';
   }
+  if (page?.item.listing_type === 'rent' && !(await featureOn('marketplace_rentals'))) return null;
+  return page;
 }
 
 export async function generateMetadata({ params }: PageProps<'/[lang]/market/[id]'>): Promise<Metadata> {
@@ -34,17 +37,17 @@ export async function generateMetadata({ params }: PageProps<'/[lang]/market/[id
   return pageMeta({ path: `/market/${id}`, title: page.item.title, description: page.item.description?.slice(0, 160) ?? page.item.title, image: page.photos[0]?.url });
 }
 
-// Cache Components needs one id to check the page at build time; real ids render on request and an
-// unknown or hidden item answers with a real 404 (checked before the Suspense boundary).
+// Cache Components needs one id to check the page at build time; real ids render on request. An unknown
+// or hidden item, the market switched off, or a rental while rentals are off: a real 404, decided before
+// the Suspense boundary starts streaming.
 export async function generateStaticParams() {
   return [{ id: '00000000-0000-0000-0000-000000000000' }];
 }
 
 export default async function ItemPageRoute(props: PageProps<'/[lang]/market/[id]'>) {
   const { id } = await props.params;
-  const [t, locale, on] = await Promise.all([getDictionary(), getLocale(), featureOn('marketplace')]);
+  const [t, locale] = await Promise.all([getDictionary(), getLocale()]);
   const m = marketText(locale);
-  if (!on) return <p className="card mx-auto mt-10 max-w-3xl">{m.switchedOff}</p>;
   const page = await load(id, locale);
   if (page === 'error') {
     return (
@@ -57,30 +60,37 @@ export default async function ItemPageRoute(props: PageProps<'/[lang]/market/[id
   if (!page) notFound();
   return (
     <Suspense fallback={<div className="mx-auto mt-10 h-96 max-w-5xl animate-pulse rounded-[5px] bg-surface" />}>
-      <Content page={page} searchParams={props.searchParams} t={t} locale={locale} />
+      <Content page={page} t={t} locale={locale} />
     </Suspense>
   );
 }
 
-async function Content({ page, searchParams, t, locale }: { page: ItemPage; searchParams: Promise<Record<string, string | string[] | undefined>>; t: Dictionary; locale: Locale }) {
+async function Content({ page, t, locale }: { page: ItemPage; t: Dictionary; locale: Locale }) {
   const m = marketText(locale);
   const { item, variants, photos, seller } = page;
-  const [status, user, rentalsOn] = await Promise.all([searchParams, getCurrentUser(), featureOn('marketplace_rentals')]);
+  const user = await getCurrentUser();
   const rent = item.listing_type === 'rent';
-  if (rent && !rentalsOn) notFound();
   const price = rent ? itemDayPrice(item) : itemPrice(item);
   const priceLine = price ? (rent ? fillText(m.perDay, { price }) : price) : m.askPrice;
-  const sellerName = seller?.name ?? '';
   const path = `/${locale}/market/${item.id}`;
   const signInHref = user ? null : `/${locale}/login?next=${encodeURIComponent(path)}`;
-  const handover = [item.pickup ? m.pickup : null, item.delivery ? m.delivery : null, item.delivery_note].filter(Boolean).join('. ');
   const stockLine = item.stock == null ? m.stockAsk : item.stock === 0 ? m.stockNone : fillText(m.stock, { n: item.stock });
+  const handover = [item.pickup ? m.pickup : null, item.delivery ? m.delivery : null, item.delivery_note].filter(Boolean).join('. ');
+  const region = item.region ?? seller?.region ?? null;
 
-  // Product JSON-LD with only real fields: no ratings, reviews or made-up availability. JsonLd escapes "<".
-  const offers = [
-    ...(item.price_tzs != null && !rent ? [{ '@type': 'Offer', price: Number(item.price_tzs), priceCurrency: 'TZS' }] : []),
-    ...(item.price_usd != null && !rent ? [{ '@type': 'Offer', price: Number(item.price_usd), priceCurrency: 'USD' }] : []),
-  ].map((o) => ({ ...o, url: `${SITE_URL}${path}`, itemCondition: item.condition === 'new' ? 'https://schema.org/NewCondition' : 'https://schema.org/UsedCondition', ...(seller ? { seller: { '@type': seller.kind === 'guide' ? 'Person' : 'Organization', name: seller.name } } : {}) }));
+  // Product JSON-LD with only real fields (no ratings, reviews or made-up availability). Data goes only
+  // through JsonLd, which writes it as escaped JSON; samples get none.
+  const offers = rent
+    ? []
+    : [
+        ...(item.price_tzs != null ? [{ '@type': 'Offer', price: Number(item.price_tzs), priceCurrency: 'TZS' }] : []),
+        ...(item.price_usd != null ? [{ '@type': 'Offer', price: Number(item.price_usd), priceCurrency: 'USD' }] : []),
+      ].map((o) => ({
+        ...o,
+        url: `${SITE_URL}${path}`,
+        itemCondition: item.condition === 'new' ? 'https://schema.org/NewCondition' : 'https://schema.org/UsedCondition',
+        ...(seller ? { seller: { '@type': seller.kind === 'guide' ? 'Person' : 'Organization', name: seller.name } } : {}),
+      }));
 
   return (
     <div className="mx-auto grid max-w-5xl gap-8 px-4 py-10 lg:grid-cols-[1fr_360px]">
@@ -122,6 +132,7 @@ async function Content({ page, searchParams, t, locale }: { page: ItemPage; sear
 
         <dl className="mt-6 grid gap-x-6 gap-y-3 sm:grid-cols-2">
           {item.brand && <Fact label={m.brand} value={item.brand} />}
+          {region && <Fact label={m.regionLabel} value={region} />}
           {item.condition_note && <Fact label={m.conditionNote} value={item.condition_note} />}
           {handover && <Fact label={m.handover} value={handover} />}
         </dl>
@@ -192,41 +203,20 @@ async function Content({ page, searchParams, t, locale }: { page: ItemPage; sear
           )}
         </section>
 
-        <aside id="ask" className="card scroll-mt-28">
-          <h2 className="text-lg font-semibold">{m.askTitle}</h2>
-          <p className="mt-1 text-sm text-muted">{item.is_sample ? m.askSample : fillText(m.askIntro, { name: sellerName })}</p>
-          {status.sent ? (
-            <InViewNote className="mt-4 rounded-[5px] bg-mint p-4 font-semibold text-forest">{fillText(m.sent, { name: sellerName })}</InViewNote>
-          ) : (
-            <form action={askSeller} className="mt-4 space-y-3">
-              {status.error && <p role="alert" className="rounded-[5px] bg-red-50 p-3 text-sm text-red-800">{status.error === 'busy' ? limitTexts(locale).tooMany : m.askError}</p>}
-              <input type="hidden" name="locale" value={locale} />
-              <input type="hidden" name="listing_id" value={item.id} />
-              {variants.length > 0 && (
-                <label className="block">
-                  <span className="label">{m.variantPick}</span>
-                  <select className="field" name="variant_id" defaultValue="">
-                    <option value="">{m.variantAny}</option>
-                    {variants.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
-                  </select>
-                </label>
-              )}
-              <label className="block">
-                <span className="label">{m.name}</span>
-                <input className="field" name="name" required maxLength={120} autoComplete="name" defaultValue={user?.fullName ?? ''} />
-              </label>
-              <label className="block">
-                <span className="label">{m.contact}</span>
-                <input className="field" name="contact" required maxLength={160} defaultValue={user?.phone ?? user?.email ?? ''} />
-              </label>
-              <label className="block">
-                <span className="label">{m.message}</span>
-                <textarea className="field min-h-28" name="message" required maxLength={1800} />
-              </label>
-              <SubmitButton className="btn w-full" data-track="market_ask_seller">{m.send}</SubmitButton>
-            </form>
-          )}
-        </aside>
+        {/* Samples are not for sale, so they have no question form. */}
+        {!item.is_sample && (
+          <aside id="ask" className="card scroll-mt-28">
+            <h2 className="text-lg font-semibold">{m.askTitle}</h2>
+            <p className="mt-1 text-sm text-muted">{fillText(m.askIntro, { name: seller?.name ?? '' })}</p>
+            <AskSellerForm
+              listingId={item.id}
+              locale={locale}
+              sellerName={seller?.name ?? ''}
+              variants={variants.map((v) => ({ id: v.id, label: v.label }))}
+              defaults={{ name: user?.fullName ?? '', contact: user?.phone ?? user?.email ?? '' }}
+            />
+          </aside>
+        )}
       </div>
     </div>
   );

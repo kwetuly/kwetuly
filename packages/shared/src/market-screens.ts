@@ -11,8 +11,6 @@ import { formatTzs } from './reservations';
 
 /** Items on one page of the market. */
 export const MARKET_PAGE_SIZE = 24;
-/** Items on a seller's Products tab before "See all". */
-export const SELLER_PRODUCTS_FIRST = 12;
 
 /** Public item columns (only granted ones). */
 export const LISTING_COLUMNS =
@@ -189,9 +187,50 @@ export function marketErrorKey(message: string | null | undefined): MarketErrorK
   return { scope: 'marketplace', code: 'generic' };
 }
 
-/** True when the browser or app may show an item to a buyer (the database decides; this is for screens). */
-export function itemShown(item: Pick<MarketItem, 'status' | 'is_published'>): boolean {
+/** Approved and shown by the seller (the database also needs the seller shown; this is for screens). */
+export function itemPublic(item: Pick<MarketItem, 'status' | 'is_published'>): boolean {
   return item.status === 'approved' && item.is_published;
+}
+
+/** Product photo states that count as "has a photo" before "Send for review" (web and app, one rule). */
+export const PRODUCT_PHOTO_STATES = ['pending', 'checked', 'live'] as const;
+export function hasProductPhoto(photos: readonly { state: string }[]): boolean {
+  return photos.some((p) => (PRODUCT_PHOTO_STATES as readonly string[]).includes(p.state));
+}
+
+/** Upload errors a product photo field can show: the upload codes, the marketplace media codes and 'marketplace:<code>'. */
+export type UploadErrorCode = MarketMediaCode | `marketplace:${MarketplaceErrorCode}`;
+export function uploadErrorCode(message: string | null | undefined): UploadErrorCode {
+  const text = message ?? '';
+  if (text.includes('marketplace:')) return `marketplace:${marketplaceErrorCode(text)}`;
+  for (const code of marketMediaExtraCodes) if (text.includes(`media:${code}`)) return code;
+  return mediaErrorCode(text);
+}
+
+/** The seller's input mistakes, each with its own text (marketSellerText().inputErrors). */
+export const sellerInputErrors = ['title', 'category', 'condition', 'price', 'stock', 'spec_row', 'variant_label', 'variant_number'] as const;
+export type SellerInputError = (typeof sellerInputErrors)[number];
+
+/** True when a details row is half filled or too long (the cleanSpecs rules). */
+export function specRowsProblem(rows: { key: string; value: string }[]): boolean {
+  return rows.some((r) => {
+    const k = r.key.trim();
+    const v = r.value.trim();
+    return (!!k !== !!v) || [...k].length > 40 || [...v].length > 120;
+  });
+}
+
+/** A price typed by a seller: null when empty, NaN when not a plain amount. */
+export function parseAmount(value: string): number | null {
+  const v = value.replace(/[\s,]/g, '');
+  if (!v) return null;
+  return /^\d{1,12}(\.\d{1,2})?$/.test(v) ? Number(v) : Number.NaN;
+}
+/** A stock number typed by a seller: null when empty, NaN when not a whole number. */
+export function parseStock(value: string): number | null {
+  const v = value.trim();
+  if (!v) return null;
+  return /^\d{1,6}$/.test(v) ? Number(v) : Number.NaN;
 }
 
 /**

@@ -1,8 +1,9 @@
 'use client';
 
-// "Report this item" on the item page (slice S13): opens a small form in place (no dialog, so focus
-// stays in the page order). Signed-out visitors get a sign-in link. The database checks the rest.
-import { useState, useTransition } from 'react';
+// "Report this item" on the item page (slice S13): opens a small form in place. Focus moves to the
+// form's heading when it opens, to the thank-you line when sent, and back to the button on Cancel.
+// Signed-out visitors get a sign-in link that returns to the item. The database checks the rest.
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { marketText, reportReasons, type ReportErrorCode, type ReportReason } from '@kwetuly/shared';
 import { reportItem } from '@/app/[lang]/market/[id]/actions';
 
@@ -13,15 +14,24 @@ export function ItemReport({ listingId, locale, signInHref, signInLabel }: { lis
   const [note, setNote] = useState('');
   const [result, setResult] = useState<'sent' | ReportErrorCode | null>(null);
   const [pending, start] = useTransition();
+  const focusRef = useRef<HTMLElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const reopen = useRef(false);
+
+  useEffect(() => {
+    if (open) focusRef.current?.focus();
+    else if (reopen.current) buttonRef.current?.focus();
+  }, [open, result]);
 
   if (!open) {
     return (
-      <button type="button" className="text-sm font-semibold text-muted underline hover:text-charcoal" onClick={() => setOpen(true)} aria-expanded={false}>
+      <button ref={buttonRef} type="button" className="text-sm font-semibold text-muted underline hover:text-charcoal" onClick={() => setOpen(true)} aria-expanded={false}>
         {t.report}
       </button>
     );
   }
   const close = () => {
+    reopen.current = true;
     setOpen(false);
     setResult(null);
     setReason('');
@@ -30,7 +40,7 @@ export function ItemReport({ listingId, locale, signInHref, signInLabel }: { lis
   if (signInHref || result === 'sign_in') {
     return (
       <div className="card space-y-3">
-        <p>{t.reportErrors.sign_in}</p>
+        <p ref={(el) => { focusRef.current = el; }} tabIndex={-1}>{t.reportErrors.sign_in}</p>
         <div className="flex flex-wrap gap-2">
           <a href={signInHref ?? `/${locale}/login`} className="btn">{signInLabel}</a>
           <button type="button" className="btn-outline" onClick={close}>{t.reportCancel}</button>
@@ -41,23 +51,24 @@ export function ItemReport({ listingId, locale, signInHref, signInLabel }: { lis
   if (result === 'sent') {
     return (
       <div className="card" role="status">
-        <p className="font-semibold text-forest">{t.reportSent}</p>
+        <p ref={(el) => { focusRef.current = el; }} tabIndex={-1} className="font-semibold text-forest">{t.reportSent}</p>
       </div>
     );
   }
   return (
     <form
       className="card space-y-3"
+      aria-busy={pending}
       onSubmit={(e) => {
         e.preventDefault();
         if (!reason) return setResult('reason');
         start(async () => {
-          const res = await reportItem({ listingId, reason, note });
+          const res = await reportItem({ listingId, reason, note, locale });
           setResult(res.ok ? 'sent' : res.error);
         });
       }}
     >
-      <h2 className="font-semibold">{t.reportTitle}</h2>
+      <h2 ref={(el) => { focusRef.current = el; }} tabIndex={-1} className="font-semibold">{t.reportTitle}</h2>
       <p className="text-sm text-muted">{t.reportIntro} {t.reportAnonymous}</p>
       <fieldset className="space-y-2">
         <legend className="label">{t.reasonLabel}</legend>

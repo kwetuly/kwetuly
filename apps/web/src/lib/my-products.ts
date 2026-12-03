@@ -26,5 +26,5 @@ export function errorParam(message: string | null | undefined): string {
 
 /** Only codes of that shape are read back from the address bar. */
 export function readErrorParam(value: unknown): string | null {
-  return typeof value === 'string' && /^(marketplace|media):[a-z_]{2,40}$/.test(value) ? value : null;
+  return typeof value === 'string' && /^(marketplace|media|input|submit):[a-z_]{2,40}$/.test(value) ? value : null;
 }

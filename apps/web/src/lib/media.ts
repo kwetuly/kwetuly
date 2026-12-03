@@ -11,11 +11,12 @@ import {
   MEDIA_STAGING_BUCKET,
   PHOTO_CONSENT_VERSION,
   UPLOAD_SPECS,
-  mediaErrorCode,
+  uploadErrorCode,
   mediaErrorCodes,
   mediaFields,
   mediaSubjectKinds,
   type MediaErrorCode,
+  type UploadErrorCode,
   type MediaField,
   type MediaItem,
   type MediaSubjectKind,
@@ -28,10 +29,11 @@ import { createClient } from './supabase/server';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FINISH_URL = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/media-finish`;
 
-type Fail = { ok: false; error: MediaErrorCode };
+// S13: product photos can also fail with marketplace codes (shop_reserved, main_not_checked...).
+type Fail = { ok: false; error: UploadErrorCode };
 export type UploadTarget = { ok: true; id: string; bucket: string; url: string; thumbUrl: string };
 
-const fail = (message: string | null | undefined): Fail => ({ ok: false, error: mediaErrorCode(message) });
+const fail = (message: string | null | undefined): Fail => ({ ok: false, error: uploadErrorCode(message) });
 
 async function signTargets(supabase: Awaited<ReturnType<typeof createClient>>, id: string, path: string, thumbPath: string): Promise<UploadTarget | Fail> {
   const storage = supabase.storage.from(MEDIA_STAGING_BUCKET);
@@ -128,4 +130,22 @@ export async function removeMedia(id: string): Promise<{ ok: true } | Fail> {
   const { data: original } = await supabase.rpc('my_media_original', { p_id: id });
   if (typeof original === 'string' && original) await supabase.storage.from('avatars').remove([original]).catch(() => undefined);
   return { ok: true };
+}
+
+/** S13: short-lived signed links (5 minutes) to the owner's pending product photos, by media id. */
+export async function pendingPreviews(ids: string[]): Promise<Record<string, string>> {
+  const clean = ids.filter((id) => UUID.test(id)).slice(0, 20);
+  if (!clean.length) return {};
+  const supabase = await createClient();
+  // Row level security returns only the caller's own rows (and admins').
+  const { data } = await supabase.from('media').select('id, path, thumb_path').in('id', clean).eq('field', 'product').eq('state', 'pending');
+  const rows = (data ?? []) as { id: string; path: string; thumb_path: string | null }[];
+  if (!rows.length) return {};
+  const signed = await supabase.storage.from('media-pending').createSignedUrls(rows.map((r) => r.thumb_path ?? r.path), 300);
+  const out: Record<string, string> = {};
+  rows.forEach((r, i) => {
+    const url = signed.data?.[i]?.signedUrl;
+    if (url) out[r.id] = url;
+  });
+  return out;
 }

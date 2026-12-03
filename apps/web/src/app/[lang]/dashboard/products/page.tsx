@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { MARKETPLACE_LIMITS, fillText, marketErrorText, marketSellerText, marketText, marketplaceCategories, type MarketSellerText } from '@kwetuly/shared';
+import { MARKETPLACE_LIMITS, fillText, marketSellerErrorText, marketSellerText, marketText, marketplaceCategories, type MarketSellerText } from '@kwetuly/shared';
 import { getDictionary, getLocale } from '@/i18n/dictionaries';
 import type { Locale } from '@/i18n/config';
 import { requireUser } from '@/lib/auth';
@@ -67,7 +67,7 @@ async function Content({ locale, searchParams }: { locale: Locale; searchParams:
       <p className="text-muted">{s.intro}</p>
       {!on && <p className="card">{s.switchedOff}</p>}
       {params.deleted && <p role="status" className="rounded-[5px] bg-mint p-3 font-semibold text-forest">{s.removed}</p>}
-      {error_ && <p role="alert" className="rounded-[5px] bg-red-50 p-3 text-sm text-red-800">{marketErrorText(error_, locale)}</p>}
+      {error_ && <p role="alert" className="rounded-[5px] bg-red-50 p-3 text-sm text-red-800">{marketSellerErrorText(error_, locale)}</p>}
 
       {rows.length === 0 ? (
         <p className="card">{s.empty}</p>

@@ -91,7 +91,8 @@ async function decorate(cards: MarketCard[], locale: string): Promise<CardWithPh
 }
 
 /** One page of the market. Throws on a read error (the page shows its error state). */
-export async function listMarket(filters: MarketFilters, locale: string, rentalsOn: boolean): Promise<{ items: CardWithPhoto[]; total: number }> {
+/** pastEnd: the page is beyond the last one (PostgREST PGRST103); the page then links to page 1. */
+export async function listMarket(filters: MarketFilters, locale: string, rentalsOn: boolean): Promise<{ items: CardWithPhoto[]; total: number; pastEnd: boolean }> {
   'use cache';
   cacheTag(MARKET_CACHE_TAG);
   cacheLife('minutes');
@@ -114,8 +115,10 @@ export async function listMarket(filters: MarketFilters, locale: string, rentals
   else query = query.order(priceColumn, { ascending: filters.sort === 'price_low', nullsFirst: false }).order('created_at', { ascending: false });
   const from = (filters.page - 1) * MARKET_PAGE_SIZE;
   const { data, error, count } = await query.order('id').range(from, from + MARKET_PAGE_SIZE - 1);
+  if (error?.code === 'PGRST103') return { items: [], total: 0, pastEnd: true };
   if (error) throw new Error('items could not be read');
-  return { items: await decorate((data ?? []) as unknown as MarketCard[], locale), total: count ?? 0 };
+  const items = await decorate((data ?? []) as unknown as MarketCard[], locale);
+  return { items, total: count ?? 0, pastEnd: items.length === 0 && filters.page > 1 };
 }
 
 /** A seller's shown items, in the seller's own order (their Products tab). */
