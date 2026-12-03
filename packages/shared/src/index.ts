@@ -33,3 +33,4 @@ export * from './uploads';
 export * from './marketplace';
 export * from './reports';
 export * from './market-screens';
+export * from './json-ld';
