@@ -214,6 +214,7 @@ async function Content({ page, t, locale }: { page: ItemPage; t: Dictionary; loc
               sellerName={seller?.name ?? ''}
               variants={variants.map((v) => ({ id: v.id, label: v.label }))}
               defaults={{ name: user?.fullName ?? '', contact: user?.phone ?? user?.email ?? '' }}
+              setupLabel={t.auth.finishSetup}
             />
           </aside>
         )}

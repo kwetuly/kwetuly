@@ -55,8 +55,18 @@ export function MediaField({ field, subjectKind, subjectId, initial, locale, sup
   const inputRef = useRef<HTMLInputElement>(null);
 
   // S13: product photos wait in a private bucket until approved; the seller sees them through
-  // short-lived signed links (5 minutes), asked for once per photo.
+  // short-lived signed links (5 minutes), asked for again every 4 minutes so they never run out on screen.
   const [previews, setPreviews] = useState<Record<string, string>>({});
+  const pendingKey = field === 'product' ? items.filter((i) => i.state === 'pending').map((i) => i.id).join(',') : '';
+  useEffect(() => {
+    if (!pendingKey) return;
+    const timer = setInterval(() => {
+      pendingPreviews(pendingKey.split(','))
+        .then((urls) => setPreviews((p) => ({ ...p, ...urls })))
+        .catch(() => undefined);
+    }, 4 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [pendingKey]);
   const missing = field === 'product' ? items.filter((i) => i.state === 'pending' && !previews[i.id]).map((i) => i.id) : [];
   const missingKey = missing.join(',');
   useEffect(() => {

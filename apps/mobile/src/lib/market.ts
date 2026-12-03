@@ -290,7 +290,8 @@ export async function saveItem(id: string, f: ItemForm): Promise<void> {
       condition: f.condition,
       condition_note: opt(f.condition_note),
       brand: opt(f.brand),
-      region: (REGIONS as readonly string[]).includes(f.region) ? f.region : null,
+      // A region from the list, or none; an older free-text region is left as it is (QA N2).
+      ...(f.region === '' ? { region: null } : (REGIONS as readonly string[]).includes(f.region) ? { region: f.region } : {}),
       specs,
       stock,
       ...prices,

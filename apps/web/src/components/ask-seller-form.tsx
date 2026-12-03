@@ -13,12 +13,15 @@ export function AskSellerForm({
   sellerName,
   variants,
   defaults,
+  setupLabel,
 }: {
   listingId: string;
   locale: string;
   sellerName: string;
   variants: { id: string; label: string }[];
   defaults: { name: string; contact: string };
+  /** "Finish setting up your account", for a signed-in traveller who has not finished sign-up. */
+  setupLabel: string;
 }) {
   const t = marketText(locale);
   const initial: AskState = { status: 'idle', values: { name: defaults.name, contact: defaults.contact, message: '', variant_id: '' } };
@@ -31,6 +34,12 @@ export function AskSellerForm({
         <p role="status" className="rounded-[5px] bg-mint p-4 font-semibold text-forest">{fillText(t.sent, { name: sellerName })}</p>
       )}
       {error && <p role="alert" className="rounded-[5px] bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+      {state.status === 'setup' && state.setupHref && (
+        // A new tab, so the question typed here stays; send it again once sign-up is finished.
+        <p role="alert" className="rounded-[5px] bg-sand p-3 text-sm">
+          <a href={state.setupHref} target="_blank" rel="noopener" className="font-semibold text-forest underline">{setupLabel}</a>
+        </p>
+      )}
       <input type="hidden" name="locale" value={locale} />
       <input type="hidden" name="listing_id" value={listingId} />
       {variants.length > 0 && (

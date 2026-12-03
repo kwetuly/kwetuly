@@ -8,7 +8,7 @@
 // and reports yet).
 import { REPORT_NOTE_MAX, isRateLimited, itemEnquiryMessage, reportErrorCode, reportReasons, type ReportErrorCode, type ReportReason } from '@kwetuly/shared';
 import { defaultLocale, hasLocale } from '@/i18n/config';
-import { getCurrentUser, requireOnboarded } from '@/lib/auth';
+import { getCurrentUser, welcomePath } from '@/lib/auth';
 import { featureOn } from '@/lib/features';
 import { getMarketItem, type ItemPage } from '@/lib/market';
 import { createClient } from '@/lib/supabase/server';
@@ -25,7 +25,9 @@ async function askableItem(listingId: string, locale: string, allowSample: boole
 }
 
 export type AskState = {
-  status: 'idle' | 'sent' | 'invalid' | 'error' | 'busy';
+  status: 'idle' | 'sent' | 'invalid' | 'error' | 'busy' | 'setup';
+  /** For 'setup': where a signed-in traveller finishes sign-up (the question stays in the form). */
+  setupHref?: string;
   values: { name: string; contact: string; message: string; variant_id: string };
 };
 
@@ -49,7 +51,10 @@ export async function askSeller(_prev: AskState, formData: FormData): Promise<As
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (user) await requireOnboarded(user.id, locale, `/${locale}/market/${listingId}#ask`);
+  if (user) {
+    const { data: profile } = await supabase.from('profiles').select('onboarded_at').eq('id', user.id).maybeSingle<{ onboarded_at: string | null }>();
+    if (!profile?.onboarded_at) return { status: 'setup', values, setupHref: welcomePath(locale, `/${locale}/market/${listingId}#ask`) };
+  }
   const { error } = await supabase.from('leads').insert({
     listing_id: listingId,
     guide_id: page.item.guide_id,

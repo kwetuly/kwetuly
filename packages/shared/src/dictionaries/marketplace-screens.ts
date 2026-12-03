@@ -919,6 +919,7 @@ const sellerEn = {
     brand: 'Brand (optional)',
     region: 'Region (optional)',
     regionNone: 'No region',
+    regionCurrent: 'Current: {region}',
     priceTzs: 'Price in shillings (TZS)',
     priceUsd: 'Price in US dollars',
     pricePerDayTzs: 'Rent a day in shillings (TZS)',
@@ -1041,6 +1042,7 @@ const sellerSw: MarketSellerText = {
     brand: 'Chapa (si lazima)',
     region: 'Mkoa (si lazima)',
     regionNone: 'Hakuna mkoa',
+    regionCurrent: 'Uliyoandika: {region}',
     priceTzs: 'Bei kwa shilingi (TZS)',
     priceUsd: 'Bei kwa dola za Marekani',
     pricePerDayTzs: 'Kodi kwa siku kwa shilingi (TZS)',
@@ -1167,6 +1169,7 @@ export const marketAdminText = {
   notReviewable: 'This item is a draft or was rejected, so there is nothing to review until the seller sends it again.',
   reasonLabel: 'Reason',
   item: 'Item',
+  seenMissing: 'The time of the item’s last change could not be read, so it cannot be reviewed safely. Please reload the page.',
   photoMissing: 'This photo could not be shown, so it cannot be approved now. Please open the item again.',
   takeDownTitle: 'Take this item off the market',
   takeDownNote: 'Note to the seller (required)',
@@ -1251,7 +1254,11 @@ export function marketErrorText(message: string | null | undefined, locale: Loca
 
 /** A photo field's error: product photos use the marketplace texts (main_not_checked, shop_reserved...). */
 export function uploadErrorText(code: UploadErrorCode, field: string, locale: Locale | string): string {
-  if (field === 'product') return marketErrorText(code.startsWith('marketplace:') ? code : `media:${code}`, locale);
+  // Marketplace codes, and the photo codes only the marketplace has, use the marketplace texts; every other
+  // upload code (decode, network, file_type...) keeps the upload system's own text.
+  if (field === 'product' && (code.startsWith('marketplace:') || code === 'main_not_checked' || code === 'file_changed' || code === 'switched_off')) {
+    return marketErrorText(code.startsWith('marketplace:') ? code : `media:${code}`, locale);
+  }
   const errors = uploadsText(locale).errors as Record<string, string>;
   return errors[code] ?? errors.generic;
 }
