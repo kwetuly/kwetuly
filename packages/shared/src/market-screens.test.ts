@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { marketplaceErrorCodes } from './marketplace';
 import { mediaErrorCodes } from './uploads';
 import { LISTING_CARD_COLUMNS, LISTING_COLUMNS, itemEnquiryMessage, itemPrice, marketErrorKey, marketMediaExtraCodes, marketQuery, marketSearchText, parseMarketFilters, seenUpdatedAt, latestSeen, parseAmount, specRowsProblem } from './market-screens';
-import { marketAdminText, marketErrorText, marketSellerText, marketText } from './dictionaries/marketplace-screens';
+import { marketAdminText, marketErrorText, marketSellerText, marketText, uploadErrorText } from './dictionaries/marketplace-screens';
+import { uploadsText } from './dictionaries/uploads';
 import { LOCALES } from './locales';
 
 describe('market filters', () => {
@@ -76,6 +77,11 @@ describe('seller and admin helpers', () => {
     expect(latestSeen(['2026-12-03T10:00:01+00:00', '2026-12-03T10:00:00.999999+00:00'])).toBe('2026-12-03T10:00:01+00:00');
     expect(latestSeen(['2026-12-03T10:00:00+03:00'])).toBeNull();
     expect(latestSeen([])).toBeNull();
+  });
+  it('keeps the upload texts for product photo codes the marketplace has no text for', () => {
+    expect(uploadErrorText('decode', 'product', 'en')).toBe(uploadsText('en').errors.decode);
+    expect(uploadErrorText('main_not_checked', 'product', 'sw')).toBe(marketSellerText('sw').mediaErrors.main_not_checked);
+    expect(uploadErrorText('marketplace:shop_reserved', 'product', 'en')).toBe(marketSellerText('en').errors.shop_reserved);
   });
   it('reads amounts and detail rows', () => {
     expect(parseAmount('')).toBeNull();

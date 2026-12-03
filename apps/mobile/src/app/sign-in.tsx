@@ -115,7 +115,9 @@ export default function SignInScreen() {
     }
     // New social accounts still need an account type and phone number.
     const { data } = await supabase.from('profiles').select('onboarded_at').single();
-    router.replace(data?.onboarded_at ? '/' : '/welcome');
+    // Back to where the person was (for example a market item), like password sign-in.
+    if (!data?.onboarded_at) return router.replace('/welcome');
+    done();
   }
 
   async function submit() {

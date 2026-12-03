@@ -19,6 +19,7 @@ import {
 } from '@kwetuly/shared';
 import { MarketGate } from '@/components/market-gate';
 import { MediaField } from '@/components/media-field';
+import { OptionPicker } from '@/components/option-picker';
 import { SignInPrompt } from '@/components/sign-in-prompt';
 import { Badge, Button, Card, ChipSelect, DetailRow, Field, FormMessage, FormScreen, Muted, ScreenState, SectionTitle, Toggle } from '@/components/ui';
 import { useSession } from '@/lib/auth';
@@ -191,12 +192,16 @@ export default function MyProductScreen() {
         <ChipSelect label={s.fields.condition} multiple={false} options={[{ value: 'new' as const, label: m.conditions.new }, { value: 'used' as const, label: m.conditions.used }]} selected={[form.condition]} onChange={([v]) => set('condition')(v)} />
         <Field label={s.fields.conditionNote} value={form.condition_note} onChangeText={set('condition_note')} multiline maxLength={MARKETPLACE_LIMITS.conditionNoteMax} />
         <Field label={s.fields.brand} value={form.brand} onChangeText={set('brand')} maxLength={MARKETPLACE_LIMITS.brandMax} />
-        <ChipSelect
+        <OptionPicker
           label={s.fields.region}
-          multiple={false}
-          options={[{ value: '', label: s.fields.regionNone }, ...REGIONS.map((r) => ({ value: r as string, label: r as string }))]}
-          selected={[form.region]}
-          onChange={([v]) => set('region')(v ?? '')}
+          value={form.region}
+          options={[
+            // An older free-text region stays chosen until the seller picks another (QA N2).
+            ...(item.region && !(REGIONS as readonly string[]).includes(item.region) ? [{ value: item.region, label: fillText(s.fields.regionCurrent, { region: item.region }) }] : []),
+            { value: '', label: s.fields.regionNone },
+            ...REGIONS.map((r) => ({ value: r as string, label: r as string })),
+          ]}
+          onChange={set('region')}
         />
         <Muted>{s.priceHint}</Muted>
         <Field label={s.fields.priceTzs} value={form.price_tzs} onChangeText={set('price_tzs')} keyboardType="decimal-pad" maxLength={15} />

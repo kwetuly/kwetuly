@@ -54,7 +54,11 @@ export function ItemEditorForm({ item, locale, on, rentalsOn, canSubmit }: { ite
   const v = state.values;
   const [type, setType] = useState(v.listing_type);
   const rent = type === 'rent';
-  const specs = [...state.specs.filter((r) => r.key || r.value), ...Array.from({ length: Math.max(0, Math.min(3, MARKETPLACE_LIMITS.specsMax - state.specs.length)) }, () => ({ key: '', value: '' }))];
+  // Blank rows to fill in, counted from the filled rows only.
+  const filled = state.specs.filter((r) => r.key || r.value);
+  const specs = [...filled, ...Array.from({ length: Math.max(0, Math.min(3, MARKETPLACE_LIMITS.specsMax - filled.length)) }, () => ({ key: '', value: '' }))];
+  // An older free-text region (not in the list) stays chosen until the seller picks another (QA N2).
+  const oldRegion = item.region && !(REGIONS as readonly string[]).includes(item.region) ? item.region : null;
   // Each save gives the fields a new key, so they show what was saved (or what the seller typed).
   const k = `${state.status}-${state.error ?? ''}-${JSON.stringify(v).length}`;
 
@@ -99,6 +103,7 @@ export function ItemEditorForm({ item, locale, on, rentalsOn, canSubmit }: { ite
         <label className="block">
           <span className="label">{s.fields.region}</span>
           <select className="field" name="region" defaultValue={v.region}>
+            {oldRegion && <option value={oldRegion}>{fillText(s.fields.regionCurrent, { region: oldRegion })}</option>}
             <option value="">{s.fields.regionNone}</option>
             {REGIONS.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>

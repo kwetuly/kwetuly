@@ -221,7 +221,7 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
           </div>
         </form>
       ) : (
-        <p className="card text-sm text-muted">{reviewable ? a.loadError : a.notReviewable}</p>
+        <p className="card text-sm text-muted">{reviewable ? a.seenMissing : a.notReviewable}</p>
       )}
 
       {item.status === 'approved' && pending.length > 0 && (

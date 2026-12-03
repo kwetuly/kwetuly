@@ -6,6 +6,7 @@ import { MARKET_PAGE_SIZE, REGIONS, fillText, marketSearchText, marketSorts, mar
 import { GLYPHS } from '@/components/glyph';
 import { MarketCard } from '@/components/market-card';
 import { MarketGate } from '@/components/market-gate';
+import { OptionPicker } from '@/components/option-picker';
 import { Badge, Button, Chip, ChipRow, ChipSelect, Field, Muted, ScreenState, SearchField } from '@/components/ui';
 import { useFeatureOn, useSwitch } from '@/lib/features';
 import { useI18n } from '@/lib/i18n';
@@ -27,7 +28,8 @@ export default function MarketScreen() {
   const market = useSwitch('marketplace');
   const rentalsOn = useFeatureOn('marketplace_rentals');
   const [search, setSearch] = useState('');
-  const [q, setQ] = useState('');
+  // What the list uses: the search and price fields, 400 ms after the last key (QA M8).
+  const [applied, setApplied] = useState({ q: '', min: '', max: '' });
   const [category, setCategory] = useState<MarketplaceCategory | null>(null);
   const [listingType, setListingType] = useState<ListingType | null>(null);
   const [condition, setCondition] = useState<ListingCondition | null>(null);
@@ -39,12 +41,13 @@ export default function MarketScreen() {
   const [panel, setPanel] = useState(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => setQ(marketSearchText(search)), SEARCH_WAIT_MS);
+    const timer = setTimeout(() => setApplied({ q: marketSearchText(search), min, max }), SEARCH_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, min, max]);
+  const q = applied.q;
 
   // A reversed price range is swapped, as on the website.
-  const [lo, hi] = [amount(min), amount(max)];
+  const [lo, hi] = [amount(applied.min), amount(applied.max)];
   const [priceMin, priceMax] = lo != null && hi != null && lo > hi ? [hi, lo] : [lo, hi];
   const filters: Omit<MarketFilters, 'page'> = { type: rentalsOn ? listingType : null, condition, category, q, region, currency, min: priceMin, max: priceMax, sort };
 
@@ -63,7 +66,7 @@ export default function MarketScreen() {
   const filtered = !!(q || category || panelFiltered);
   const clear = () => {
     setSearch('');
-    setQ('');
+    setApplied({ q: '', min: '', max: '' });
     setCategory(null);
     setListingType(null);
     setCondition(null);
@@ -93,7 +96,7 @@ export default function MarketScreen() {
             <ChipSelect label={t.typeLabel} multiple={false} options={[{ value: 'all', label: t.typeAll }, { value: 'sell', label: t.types.sell }, { value: 'rent', label: t.types.rent }]} selected={[listingType ?? 'all']} onChange={([v]) => setListingType(v === 'all' ? null : (v as ListingType))} />
           )}
           <ChipSelect label={t.conditionLabel} multiple={false} options={[{ value: 'all', label: t.conditionAll }, { value: 'new', label: t.conditions.new }, { value: 'used', label: t.conditions.used }]} selected={[condition ?? 'all']} onChange={([v]) => setCondition(v === 'all' ? null : (v as ListingCondition))} />
-          <ChipSelect label={t.regionLabel} multiple={false} options={[{ value: 'all', label: t.regionAll }, ...REGIONS.map((r) => ({ value: r, label: r }))]} selected={[region ?? 'all']} onChange={([v]) => setRegion(v === 'all' ? null : v)} />
+          <OptionPicker label={t.regionLabel} value={region ?? ''} options={[{ value: '', label: t.regionAll }, ...REGIONS.map((r) => ({ value: r as string, label: r as string }))]} onChange={(v) => setRegion(v || null)} />
           <ChipSelect label={t.currencyLabel} multiple={false} options={[{ value: 'tzs', label: 'TZS' }, { value: 'usd', label: 'USD' }]} selected={[currency]} onChange={([v]) => setCurrency(v as MarketCurrency)} />
           <View style={{ flexDirection: 'row', gap: space.sm }}>
             <View style={{ flex: 1 }}><Field label={t.priceMin} value={min} onChangeText={setMin} keyboardType="number-pad" maxLength={12} /></View>

@@ -115,7 +115,9 @@ export async function saveItemState(_prev: EditorState, formData: FormData): Pro
     : !specs ? 'spec_row'
     : null;
   if (problem) return keep(`input:${problem}`);
-  const region = (REGIONS as readonly string[]).includes(values.region) ? values.region : null;
+  // A region from the list, or none; any other value is the seller's older free text, kept as it is
+  // (left out of the update, so it does not change and does not send the item back to review).
+  const region = values.region === '' ? null : (REGIONS as readonly string[]).includes(values.region) ? values.region : undefined;
 
   const supabase = await createClient();
   const { error } = await supabase
@@ -128,7 +130,7 @@ export async function saveItemState(_prev: EditorState, formData: FormData): Pro
       condition: values.condition,
       condition_note: text(formData, 'condition_note', MARKETPLACE_LIMITS.conditionNoteMax),
       brand: text(formData, 'brand', MARKETPLACE_LIMITS.brandMax),
-      region,
+      ...(region === undefined ? {} : { region }),
       specs,
       stock,
       ...prices,
