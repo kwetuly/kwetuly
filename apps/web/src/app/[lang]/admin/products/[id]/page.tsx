@@ -31,6 +31,7 @@ import { SubmitButton } from '@/components/submit-button';
 import { ConfirmSubmitButton } from '@/components/confirm-submit-button';
 import { AdminMenu } from '../../admin-menu';
 import { publishPhotos, reviewItem } from '../actions';
+import { PhotoExpiry } from './photo-expiry';
 
 export const metadata: Metadata = { title: 'Admin: review product', robots: { index: false } };
 
@@ -79,9 +80,11 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
   const pending = media.filter((p) => p.state === 'pending');
   const checked = media.filter((p) => p.state === 'checked');
   const base = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-  // The full-size photo, so the admin sees what will be published. No signed URL: no tick.
+  // Both files of each photo, because they are uploaded separately: the full size (item gallery) and the
+  // small copy (cards and thumbnails). Both must be seen before a photo can be ticked (security H1).
+  const linkSeconds = 600;
   const signed = pending.length
-    ? await supabase.storage.from('media-pending').createSignedUrls(pending.map((p) => p.path), 600)
+    ? await supabase.storage.from('media-pending').createSignedUrls([...pending.map((p) => p.path), ...pending.map((p) => p.thumb_path ?? p.path)], linkSeconds)
     : { data: [] as { signedUrl: string | null }[] };
   const seller = item.guide_id
     ? await supabase.from('guides').select('slug, display_name').eq('id', item.guide_id).maybeSingle<{ slug: string; display_name: string }>()
@@ -175,27 +178,40 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
             {pending.length === 0 ? (
               <p className="mt-2 text-sm text-muted">{a.noPhotos}</p>
             ) : (
-              <ul className="mt-2 grid gap-4 sm:grid-cols-2">
-                {pending.map((p, i) => {
-                  const url = signed.data?.[i]?.signedUrl ?? null;
-                  return (
-                    <li key={p.id} className="space-y-1">
-                      {url ? (
-                        <label className="block space-y-1">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={url} alt={`Pending photo ${i + 1}, full size`} className="w-full rounded-[5px] object-contain" style={{ backgroundColor: p.placeholder ?? '#eeece7' }} />
-                          <span className="flex items-center gap-2 text-sm">
-                            <input type="checkbox" name="media_id" value={p.id} defaultChecked className="size-4 accent-forest" />
-                            {fillText(a.photoApprove, { i: i + 1 })}
-                          </span>
-                        </label>
-                      ) : (
-                        <p role="note" className="rounded-[5px] bg-line p-3 text-sm">{a.photoMissing}</p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+              <PhotoExpiry seconds={linkSeconds} expiredText={a.photosExpired}>
+                <ul className="mt-2 space-y-6">
+                  {pending.map((p, i) => {
+                    const full = signed.data?.[i]?.signedUrl ?? null;
+                    const small = signed.data?.[pending.length + i]?.signedUrl ?? null;
+                    return (
+                      <li key={p.id} className="space-y-2">
+                        {full && small ? (
+                          <>
+                            <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
+                              <figure className="space-y-1">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={full} alt={`Pending photo ${i + 1}, full size`} className="w-full rounded-[5px] object-contain" style={{ backgroundColor: p.placeholder ?? '#eeece7' }} />
+                                <figcaption className="text-xs text-muted">{a.photoFull}</figcaption>
+                              </figure>
+                              <figure className="space-y-1">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={small} alt={`Pending photo ${i + 1}, small copy`} className="w-full rounded-[5px] object-contain" style={{ backgroundColor: p.placeholder ?? '#eeece7' }} />
+                                <figcaption className="text-xs text-muted">{a.photoSmall}</figcaption>
+                              </figure>
+                            </div>
+                            <label className="flex items-center gap-2 text-sm">
+                              <input type="checkbox" name="media_id" value={p.id} defaultChecked className="size-4 accent-forest" />
+                              {fillText(a.photoApprove, { i: i + 1 })}
+                            </label>
+                          </>
+                        ) : (
+                          <p role="note" className="rounded-[5px] bg-line p-3 text-sm">{a.photoMissing}</p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </PhotoExpiry>
             )}
           </fieldset>
           <fieldset className="space-y-2">
@@ -244,7 +260,7 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
             <textarea className="field min-h-20" name="note" required maxLength={500} />
           </label>
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="take_down_photos" className="size-4 accent-forest" /> {a.takeDownPhotos}
+            <input type="checkbox" name="take_down_photos" defaultChecked className="size-4 accent-forest" /> {a.takeDownPhotos}
           </label>
           <ConfirmSubmitButton className="btn-outline" confirmText={a.takeDownConfirm}>{a.takeDown}</ConfirmSubmitButton>
         </form>
