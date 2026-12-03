@@ -7,7 +7,8 @@
 // download both files from `media-pending` and upload them under the SAME names to `media` in one
 // request each (standard upload, not resumable), cacheControl '3600', same content type, upsert false;
 // then admin_publish_product_media checks the copies and returns the pending names to delete.
-// Taking an item down: is_published = false, or reject it here.
+// Taking an item down is a rejection with a required note (admin_review_listing), so it holds: the
+// seller cannot simply show it again, and sees the note.
 import { updateTag } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { seenUpdatedAt } from '@kwetuly/shared';
@@ -61,11 +62,15 @@ export async function reviewItem(formData: FormData) {
   const { id, back, list } = await adminOnly(formData);
   if (!id) redirect(list);
   const decision = String(formData.get('decision') ?? '');
+  const takeDown = formData.get('intent') === 'takedown';
   const seen = seenUpdatedAt(String(formData.get('seen_updated_at') ?? ''));
   const note = String(formData.get('note') ?? '').trim().slice(0, 600);
   const mediaIds = formData.getAll('media_id').map(String).filter((x) => UUID.test(x));
-  if ((decision !== 'approved' && decision !== 'rejected') || !seen) redirect(`${back}?error=marketplace:changed`);
-  if (decision === 'approved' && formData.get('banned_checked') !== 'on') redirect(`${back}?problem=banned`);
+  const reportId = String(formData.get('report_id') ?? '');
+  const backWith = (query: string) => `${back}?${query}${UUID.test(reportId) ? `&report=${reportId}` : ''}`;
+  if ((decision !== 'approved' && decision !== 'rejected') || !seen) redirect(backWith('error=marketplace:changed'));
+  if (decision === 'rejected' && !note) redirect(backWith('error=marketplace:note_needed'));
+  if (decision === 'approved' && formData.get('banned_checked') !== 'on') redirect(backWith('problem=banned'));
   const supabase = await createClient();
   const { data, error } = await supabase.rpc('admin_review_listing', {
     p_id: id,
@@ -74,13 +79,13 @@ export async function reviewItem(formData: FormData) {
     p_seen_updated_at: seen,
     p_media_ids: decision === 'approved' ? mediaIds : [],
   });
-  if (error) redirect(`${back}?error=${errorParam(error.message)}`);
+  if (error) redirect(backWith(`error=${errorParam(error.message)}`));
   const rows = ((data ?? []) as { media_id: string; media_state: string; path: string; thumb_path: string | null }[]);
   if (decision === 'approved') {
     let failed = 0;
     for (const row of rows) if (await publishOne(supabase, row)) failed += 1;
     clear();
-    redirect(failed ? `${back}?publish_failed=${failed}` : `${list}?done=approved&n=${rows.length}`);
+    redirect(failed ? backWith(`publish_failed=${failed}`) : `${list}?done=approved&n=${rows.length}`);
   }
   // Rejected: the admin may also take its public photos down.
   if (formData.get('take_down_photos') === 'on') {
@@ -89,8 +94,10 @@ export async function reviewItem(formData: FormData) {
       if (removed.data?.paths?.length) await supabase.storage.from(removed.data.bucket).remove(removed.data.paths.filter(Boolean)).catch(() => undefined);
     }
   }
+  // Opened from a report: the report is handled by this rejection.
+  if (UUID.test(reportId)) await supabase.rpc('admin_resolve_report', { p_id: reportId, p_status: 'actioned' });
   clear();
-  redirect(`${list}?done=rejected`);
+  redirect(`${list}?done=${takeDown ? 'takendown' : 'rejected'}`);
 }
 
 /** "Publish approved photos again": every pending photo of an approved item; unapproved ones are refused by the database. */
@@ -116,19 +123,6 @@ export async function publishPhotos(formData: FormData) {
   }
   clear();
   redirect(lastError ? `${back}?error=${errorParam(lastError)}` : `${back}?done=published&n=${published}`);
-}
-
-/** Takes an approved item off the market now (the seller sees it as hidden). */
-export async function takeDown(formData: FormData) {
-  const { id, back, list } = await adminOnly(formData);
-  if (!id) redirect(list);
-  const supabase = await createClient();
-  const { error } = await supabase.from('listings').update({ is_published: false }).eq('id', id);
-  if (error) redirect(`${back}?error=${errorParam(error.message)}`);
-  const reportId = String(formData.get('report_id') ?? '');
-  if (UUID.test(reportId)) await supabase.rpc('admin_resolve_report', { p_id: reportId, p_status: 'actioned' });
-  clear();
-  redirect(`${list}?done=takendown`);
 }
 
 /** Closes a report on an item. */

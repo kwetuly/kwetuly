@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { marketplaceErrorCodes } from './marketplace';
 import { mediaErrorCodes } from './uploads';
-import { LISTING_CARD_COLUMNS, LISTING_COLUMNS, itemEnquiryMessage, itemPrice, marketErrorKey, marketMediaExtraCodes, marketQuery, marketSearchText, parseMarketFilters, seenUpdatedAt } from './market-screens';
+import { LISTING_CARD_COLUMNS, LISTING_COLUMNS, itemEnquiryMessage, itemPrice, marketErrorKey, marketMediaExtraCodes, marketQuery, marketSearchText, parseMarketFilters, seenUpdatedAt, latestSeen, parseAmount, specRowsProblem } from './market-screens';
 import { marketAdminText, marketErrorText, marketSellerText, marketText } from './dictionaries/marketplace-screens';
 import { LOCALES } from './locales';
 
@@ -67,5 +67,20 @@ describe('market error texts', () => {
     expect(marketSellerText('sw').title).not.toBe(marketSellerText('en').title);
     expect(marketSellerText('fr').title).toBe(marketSellerText('en').title);
     expect(marketAdminText.title.length).toBeGreaterThan(3);
+  });
+});
+
+describe('seller and admin helpers', () => {
+  it('picks the latest database time without a Date', () => {
+    expect(latestSeen(['2026-12-03T10:00:00.12+00:00', '2026-12-03T10:00:00.123456+00:00', '2026-12-03T10:00:00+00:00'])).toBe('2026-12-03T10:00:00.123456+00:00');
+    expect(latestSeen(['2026-12-03T10:00:01+00:00', '2026-12-03T10:00:00.999999+00:00'])).toBe('2026-12-03T10:00:01+00:00');
+    expect(latestSeen(['2026-12-03T10:00:00+03:00'])).toBeNull();
+    expect(latestSeen([])).toBeNull();
+  });
+  it('reads amounts and detail rows', () => {
+    expect(parseAmount('')).toBeNull();
+    expect(Number.isNaN(parseAmount('abc'))).toBe(true);
+    expect(specRowsProblem([{ key: 'Size', value: '' }])).toBe(true);
+    expect(specRowsProblem([{ key: '', value: '' }])).toBe(false);
   });
 });

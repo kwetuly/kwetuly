@@ -19,6 +19,8 @@ export const LISTING_COLUMNS =
 export const LISTING_CARD_COLUMNS =
   'id, provider_id, guide_id, category, title, brand, region, photos, listing_type, condition, price_tzs, price_usd, price_per_day_tzs, price_per_day_usd, price_note, is_sample, sort_order, created_at';
 export const VARIANT_COLUMNS = 'id, listing_id, label, options, stock, price_tzs, price_usd, sort_order';
+/** Variant columns for the admin review page (updated_at gives the seen time). */
+export const VARIANT_ADMIN_COLUMNS = `${VARIANT_COLUMNS}, updated_at`;
 
 export type MarketCard = {
   id: string;
@@ -239,4 +241,21 @@ export function parseStock(value: string): number | null {
  */
 export function seenUpdatedAt(value: unknown): string | null {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}(:?\d{2})?)$/.test(value) ? value : null;
+}
+
+/**
+ * The latest of several database timestamps (the item's and its options' updated_at), returned as the
+ * database's own string, to pass to admin_review_listing for an item that is not in the queue. Only UTC
+ * strings are compared (PostgREST returns +00:00); fractions are padded to microseconds for comparing.
+ */
+export function latestSeen(values: unknown[]): string | null {
+  let best: { key: string; raw: string } | null = null;
+  for (const value of values) {
+    const raw = seenUpdatedAt(value);
+    const m = raw?.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|\+00(?::?00)?)$/);
+    if (!raw || !m) return null;
+    const key = m[1] + (m[2] ?? '').padEnd(6, '0');
+    if (!best || key > best.key) best = { key, raw };
+  }
+  return best?.raw ?? null;
 }

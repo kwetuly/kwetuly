@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { fillText, marketAdminText as a, marketErrorText } from '@kwetuly/shared';
+import { fillText, marketAdminText as a, marketErrorText, marketText, type ReportReason } from '@kwetuly/shared';
 import { getLocale } from '@/i18n/dictionaries';
 import type { Locale } from '@/i18n/config';
 import { requireAdmin } from '@/lib/auth';
@@ -46,6 +46,13 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
   ]);
   const rows = (queue.data ?? []) as QueueRow[];
   const itemReports = ((reports.data ?? []) as ReportRow[]).filter((r) => r.subject_kind === 'listing');
+  const reportIds = [...new Set(itemReports.map((r) => r.subject_id))];
+  const titles = new Map<string, string>();
+  if (reportIds.length) {
+    const named = await supabase.from('listings').select('id, title').in('id', reportIds);
+    for (const row of (named.data ?? []) as { id: string; title: string }[]) titles.set(row.id, row.title);
+  }
+  const reasons = marketText('en').reasons as Record<string, string>;
   const error = readErrorParam(status.error);
   const n = typeof status.n === 'string' ? status.n : '0';
 
@@ -55,7 +62,7 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
       {status.done === 'approved' && <p role="status" className="mt-4 rounded-[5px] bg-mint p-3 text-sm font-semibold text-forest">{fillText(a.done.approved, { n })}</p>}
       {status.done === 'rejected' && <p role="status" className="mt-4 rounded-[5px] bg-mint p-3 text-sm font-semibold text-forest">{a.done.rejected}</p>}
       {status.done === 'takendown' && <p role="status" className="mt-4 rounded-[5px] bg-mint p-3 text-sm font-semibold text-forest">{a.done.takendown}</p>}
-      {status.done === 'report' && <p role="status" className="mt-4 rounded-[5px] bg-mint p-3 text-sm font-semibold text-forest">Done.</p>}
+      {status.done === 'report' && <p role="status" className="mt-4 rounded-[5px] bg-mint p-3 text-sm font-semibold text-forest">{a.reportClosed}</p>}
 
       <section className="mt-6">
         {queue.error ? (
@@ -84,15 +91,17 @@ async function Queue({ locale, searchParams }: { locale: Locale; searchParams: P
 
       <section className="mt-10">
         <h2 className="text-xl font-bold">{a.reportsTitle}</h2>
+        <p className="mt-1 text-sm text-muted">{a.reportsCap}</p>
         {reports.error ? (
-          <p className="mt-2 text-sm text-red-800">Reports could not be read. Is the content reports migration applied?</p>
+          <p role="alert" className="mt-2 text-sm text-red-800">{a.reportsError}</p>
         ) : itemReports.length === 0 ? (
           <p className="mt-2 text-muted">{a.reportsEmpty}</p>
         ) : (
           <ul className="mt-3 space-y-3">
             {itemReports.map((r) => (
               <li key={r.id} className="card space-y-2 text-sm">
-                <p><span className="font-semibold">{r.reason}</span> · {r.created_at.slice(0, 10)}</p>
+                <p><span className="font-semibold">{a.item}:</span> {titles.get(r.subject_id) ?? r.subject_id}</p>
+                <p><span className="font-semibold">{a.reasonLabel}:</span> {reasons[r.reason as ReportReason] ?? r.reason} · {r.created_at.slice(0, 10)}</p>
                 {r.note && <p className="whitespace-pre-line">{r.note}</p>}
                 <div className="flex flex-wrap gap-3">
                   <Link href={`/${locale}/admin/products/${r.subject_id}?report=${r.id}`} className="font-semibold text-forest underline">{a.open}</Link>

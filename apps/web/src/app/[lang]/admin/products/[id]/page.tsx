@@ -6,11 +6,12 @@ import {
   BANNED_GOODS_PLACEHOLDER,
   LISTING_COLUMNS,
   MEDIA_COLUMNS,
-  VARIANT_COLUMNS,
+  VARIANT_ADMIN_COLUMNS,
   bannedGoods,
   fillText,
   itemDayPrice,
   itemPrice,
+  latestSeen,
   marketAdminText as a,
   marketErrorText,
   marketText,
@@ -29,7 +30,7 @@ import { createClient } from '@/lib/supabase/server';
 import { SubmitButton } from '@/components/submit-button';
 import { ConfirmSubmitButton } from '@/components/confirm-submit-button';
 import { AdminMenu } from '../../admin-menu';
-import { publishPhotos, reviewItem, takeDown } from '../actions';
+import { publishPhotos, reviewItem } from '../actions';
 
 export const metadata: Metadata = { title: 'Admin: review product', robots: { index: false } };
 
@@ -56,27 +57,31 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
   const status = await searchParams;
   const m = marketText('en');
+  const f = a.fields;
   const supabase = await createClient();
   const [itemRes, queueRes, variantsRes, mediaRes, reviewRes] = await Promise.all([
     supabase.from('listings').select(LISTING_COLUMNS).eq('id', id).maybeSingle(),
     supabase.rpc('admin_listing_queue', { p_limit: 1, p_listing: id }),
-    supabase.from('listing_variants').select(VARIANT_COLUMNS).eq('listing_id', id).order('sort_order'),
+    supabase.from('listing_variants').select(VARIANT_ADMIN_COLUMNS).eq('listing_id', id).order('sort_order'),
     supabase.from('media').select(MEDIA_COLUMNS).eq('subject_kind', 'listing').eq('subject_id', id).eq('field', 'product').in('state', ['pending', 'checked']).order('sort'),
     supabase.rpc('listing_review', { p_id: id }).maybeSingle<{ review_note: string | null }>(),
   ]);
   if (itemRes.error || queueRes.error || variantsRes.error || mediaRes.error) return <p role="alert" className="card mt-6 text-red-800">{a.loadError}</p>;
   const item = itemRes.data as unknown as MarketItem | null;
   if (!item) notFound();
-  // Exactly the string the database returned (never through a JavaScript Date).
+  const variants = (variantsRes.data ?? []) as unknown as (MarketVariant & { updated_at: string })[];
+  // Exactly the strings the database returned (never through a JavaScript Date). Items not in the queue
+  // (approved, no new photos, or opened from a report) use the latest of the item's and its options' times.
   const queued = ((queueRes.data ?? []) as { seen_updated_at: unknown }[])[0];
-  const seen = queued ? seenUpdatedAt(queued.seen_updated_at) : null;
-  const variants = (variantsRes.data ?? []) as unknown as MarketVariant[];
+  const reviewable = item.status === 'pending' || item.status === 'approved';
+  const seen = !reviewable ? null : queued ? seenUpdatedAt(queued.seen_updated_at) : latestSeen([item.updated_at, ...variants.map((v) => v.updated_at)]);
   const media = (mediaRes.data ?? []) as MediaItem[];
   const pending = media.filter((p) => p.state === 'pending');
   const checked = media.filter((p) => p.state === 'checked');
   const base = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  // The full-size photo, so the admin sees what will be published. No signed URL: no tick.
   const signed = pending.length
-    ? await supabase.storage.from('media-pending').createSignedUrls(pending.map((p) => p.thumb_path ?? p.path), 600)
+    ? await supabase.storage.from('media-pending').createSignedUrls(pending.map((p) => p.path), 600)
     : { data: [] as { signedUrl: string | null }[] };
   const seller = item.guide_id
     ? await supabase.from('guides').select('slug, display_name').eq('id', item.guide_id).maybeSingle<{ slug: string; display_name: string }>()
@@ -89,15 +94,17 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
     <>
       <input type="hidden" name="locale" value={locale} />
       <input type="hidden" name="listing_id" value={item.id} />
+      {reportId && <input type="hidden" name="report_id" value={reportId} />}
     </>
   );
+  const handover = [item.pickup && f.pickup, item.delivery && f.delivery].filter(Boolean).join(', ') || f.none;
 
   return (
     <div className="mt-4 space-y-6">
       <h1 className="text-3xl font-bold">{item.title}</h1>
       <p className="flex flex-wrap gap-2 text-sm">
         <span className="rounded-[5px] bg-sand px-2 py-0.5">{item.status}</span>
-        <span className="rounded-[5px] bg-surface px-2 py-0.5">{item.is_published ? 'shown by seller' : 'hidden by seller'}</span>
+        <span className="rounded-[5px] bg-surface px-2 py-0.5">{item.is_published ? f.shown : f.hidden}</span>
         {item.is_sample && <span className="rounded-[5px] bg-sand px-2 py-0.5 font-semibold">{a.sample}</span>}
       </p>
       {error && <p role="alert" className="rounded-[5px] bg-red-50 p-3 text-sm text-red-800">{marketErrorText(error, 'en', 'admin')}</p>}
@@ -107,25 +114,53 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
 
       <dl className="card grid gap-3 text-sm sm:grid-cols-2">
         <div><dt className="font-semibold text-muted">{a.seller}</dt><dd>{sellerLink ? <Link href={sellerLink.href} className="text-forest underline">{sellerLink.name}</Link> : '-'}</dd></div>
-        <div><dt className="font-semibold text-muted">Category, type, condition</dt><dd>{m.categories[item.category]} · {m.types[item.listing_type]} · {m.conditions[item.condition]}</dd></div>
-        <div><dt className="font-semibold text-muted">Price</dt><dd>{itemPrice(item) || 'ask'}{item.listing_type === 'rent' ? ` · per day ${itemDayPrice(item) || 'ask'}` : ''}</dd></div>
-        <div><dt className="font-semibold text-muted">Stock</dt><dd>{item.stock ?? 'ask the seller'}</dd></div>
-        {item.brand && <div><dt className="font-semibold text-muted">Brand</dt><dd>{item.brand}</dd></div>}
-        {item.deposit_note && <div><dt className="font-semibold text-muted">Deposit note</dt><dd>{item.deposit_note}</dd></div>}
-        {item.condition_note && <div className="sm:col-span-2"><dt className="font-semibold text-muted">Condition note</dt><dd className="whitespace-pre-line">{item.condition_note}</dd></div>}
-        {item.description && <div className="sm:col-span-2"><dt className="font-semibold text-muted">Description</dt><dd className="whitespace-pre-line">{item.description}</dd></div>}
-        {(item.specs?.length ?? 0) > 0 && <div className="sm:col-span-2"><dt className="font-semibold text-muted">Details</dt><dd>{item.specs!.map((s) => `${s.key}: ${s.value}`).join(' · ')}</dd></div>}
-        {variants.length > 0 && <div className="sm:col-span-2"><dt className="font-semibold text-muted">Options</dt><dd>{variants.map((v) => [v.label, variantPrice(v)].filter(Boolean).join(' ')).join(' · ')}</dd></div>}
-        {reviewRes.data?.review_note && <div className="sm:col-span-2"><dt className="font-semibold text-muted">Last review note</dt><dd>{reviewRes.data.review_note}</dd></div>}
+        <div><dt className="font-semibold text-muted">{f.category}</dt><dd>{m.categories[item.category]} · {m.types[item.listing_type]} · {m.conditions[item.condition]}</dd></div>
+        <div><dt className="font-semibold text-muted">{f.price}</dt><dd>{itemPrice(item) || f.ask}{item.listing_type === 'rent' ? ` · ${f.perDay} ${itemDayPrice(item) || f.ask}` : ''}</dd></div>
+        <div><dt className="font-semibold text-muted">{f.stock}</dt><dd>{item.stock ?? f.stockAsk}</dd></div>
+        {item.price_note && <div><dt className="font-semibold text-muted">{f.priceNote}</dt><dd>{item.price_note}</dd></div>}
+        {item.region && <div><dt className="font-semibold text-muted">{f.region}</dt><dd>{item.region}</dd></div>}
+        {item.brand && <div><dt className="font-semibold text-muted">{f.brand}</dt><dd>{item.brand}</dd></div>}
+        <div><dt className="font-semibold text-muted">{f.handover}</dt><dd>{handover}</dd></div>
+        {item.delivery_note && <div><dt className="font-semibold text-muted">{f.deliveryNote}</dt><dd className="whitespace-pre-line">{item.delivery_note}</dd></div>}
+        {item.deposit_note && <div><dt className="font-semibold text-muted">{f.deposit}</dt><dd className="whitespace-pre-line">{item.deposit_note}</dd></div>}
+        {item.condition_note && <div className="sm:col-span-2"><dt className="font-semibold text-muted">{f.conditionNote}</dt><dd className="whitespace-pre-line">{item.condition_note}</dd></div>}
+        {item.description && <div className="sm:col-span-2"><dt className="font-semibold text-muted">{f.description}</dt><dd className="whitespace-pre-line">{item.description}</dd></div>}
+        {(item.specs?.length ?? 0) > 0 && (
+          <div className="sm:col-span-2">
+            <dt className="font-semibold text-muted">{f.details}</dt>
+            <dd><ul className="list-disc pl-5">{item.specs!.map((s, i) => <li key={i}>{s.key}: {s.value}</li>)}</ul></dd>
+          </div>
+        )}
+        {variants.length > 0 && (
+          <div className="sm:col-span-2">
+            <dt className="font-semibold text-muted">{f.options}</dt>
+            <dd>
+              <ul className="list-disc pl-5">
+                {variants.map((v) => (
+                  <li key={v.id}>
+                    {[
+                      v.label,
+                      v.options?.size && `${f.size} ${v.options.size}`,
+                      v.options?.colour && `${f.colour} ${v.options.colour}`,
+                      variantPrice(v),
+                      `${f.stock.toLowerCase()} ${v.stock ?? f.stockAsk}`,
+                    ].filter(Boolean).join(' · ')}
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        )}
+        {reviewRes.data?.review_note && <div className="sm:col-span-2"><dt className="font-semibold text-muted">{f.lastNote}</dt><dd className="whitespace-pre-line">{reviewRes.data.review_note}</dd></div>}
       </dl>
 
       {checked.length > 0 && (
         <section>
           <h2 className="text-lg font-semibold">{a.checkedPhotos}</h2>
-          <ul className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4">
+          <ul className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
             {checked.map((p, i) => (
               // eslint-disable-next-line @next/next/no-img-element
-              <li key={p.id}><img src={mediaPublicUrl(base, p.thumb_path ?? p.path)} alt={`Checked photo ${i + 1}`} className="aspect-square w-full rounded-[5px] object-cover" /></li>
+              <li key={p.id}><img src={mediaPublicUrl(base, p.path)} alt={`Checked photo ${i + 1}`} className="w-full rounded-[5px] object-contain" style={{ backgroundColor: p.placeholder ?? '#eeece7' }} /></li>
             ))}
           </ul>
         </section>
@@ -140,23 +175,23 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
             {pending.length === 0 ? (
               <p className="mt-2 text-sm text-muted">{a.noPhotos}</p>
             ) : (
-              <ul className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <ul className="mt-2 grid gap-4 sm:grid-cols-2">
                 {pending.map((p, i) => {
-                  const url = signed.data?.[i]?.signedUrl;
+                  const url = signed.data?.[i]?.signedUrl ?? null;
                   return (
-                    <li key={p.id}>
-                      <label className="block space-y-1">
-                        {url ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={url} alt={`Pending photo ${i + 1}`} className="aspect-square w-full rounded-[5px] object-cover" style={{ backgroundColor: p.placeholder ?? '#eeece7' }} />
-                        ) : (
-                          <span className="block aspect-square w-full rounded-[5px] bg-line" />
-                        )}
-                        <span className="flex items-center gap-2 text-sm">
-                          <input type="checkbox" name="media_id" value={p.id} defaultChecked className="size-4 accent-forest" />
-                          {fillText(a.photoApprove, { i: i + 1 })}
-                        </span>
-                      </label>
+                    <li key={p.id} className="space-y-1">
+                      {url ? (
+                        <label className="block space-y-1">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={url} alt={`Pending photo ${i + 1}, full size`} className="w-full rounded-[5px] object-contain" style={{ backgroundColor: p.placeholder ?? '#eeece7' }} />
+                          <span className="flex items-center gap-2 text-sm">
+                            <input type="checkbox" name="media_id" value={p.id} defaultChecked className="size-4 accent-forest" />
+                            {fillText(a.photoApprove, { i: i + 1 })}
+                          </span>
+                        </label>
+                      ) : (
+                        <p role="note" className="rounded-[5px] bg-line p-3 text-sm">{a.photoMissing}</p>
+                      )}
                     </li>
                   );
                 })}
@@ -178,7 +213,7 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
             <textarea className="field min-h-24" name="note" maxLength={500} />
           </label>
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" name="take_down_photos" className="size-4 accent-forest" /> {a.takeDownPhotos} (reject only)
+            <input type="checkbox" name="take_down_photos" className="size-4 accent-forest" /> {a.takeDownPhotos} ({a.reject.toLowerCase()})
           </label>
           <div className="flex flex-wrap gap-3">
             <SubmitButton className="btn" name="decision" value="approved">{a.approve}</SubmitButton>
@@ -186,7 +221,7 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
           </div>
         </form>
       ) : (
-        <p className="card text-sm text-muted">Not in the review queue (no pending item or photos).</p>
+        <p className="card text-sm text-muted">{reviewable ? a.loadError : a.notReviewable}</p>
       )}
 
       {item.status === 'approved' && pending.length > 0 && (
@@ -197,10 +232,20 @@ async function Review({ locale, params, searchParams }: { locale: Locale; params
         </form>
       )}
 
-      {item.status === 'approved' && item.is_published && (
-        <form action={takeDown} className="card space-y-2">
+      {item.status === 'approved' && seen && (
+        <form action={reviewItem} className="card space-y-3">
           {hidden}
-          {reportId && <input type="hidden" name="report_id" value={reportId} />}
+          <input type="hidden" name="seen_updated_at" value={seen} />
+          <input type="hidden" name="intent" value="takedown" />
+          <input type="hidden" name="decision" value="rejected" />
+          <h2 className="text-lg font-semibold">{a.takeDownTitle}</h2>
+          <label className="block">
+            <span className="label">{a.takeDownNote}</span>
+            <textarea className="field min-h-20" name="note" required maxLength={500} />
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" name="take_down_photos" className="size-4 accent-forest" /> {a.takeDownPhotos}
+          </label>
           <ConfirmSubmitButton className="btn-outline" confirmText={a.takeDownConfirm}>{a.takeDown}</ConfirmSubmitButton>
         </form>
       )}
